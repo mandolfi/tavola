@@ -5,11 +5,12 @@ import { useRouter } from "next/navigation";
 import {
   ALL_INGREDIENTS, BREAKFAST_PRESETS, FIXED_MEAL_PRESETS, MEALS, alternativesFor,
   applyInventoryEdit, buildShoppingList, compareRetailers, inventoryDisplayOrder,
-  expandPresence, generatePlan, normalizePerson, planTotals, presencePattern,
-  presentPersons, servingsFor,
+  expandPresence, generatePlan, normalizePerson, planNeedsVariantMigration,
+  planTotals, presencePattern, presentPersons, servingsFor, sharedBaseIngredients,
+  slotVariants, variantServings,
   type BreakfastPreset, type Diet, type FixedItem, type FixedMeal,
   type FixedMealPreset, type InventoryItem, type Locale, type MealType, type Objective,
-  type Person, type PlanSlot, type RetailerId, type ShoppingItem,
+  type MealVariant, type Person, type PlanSlot, type RetailerId, type ShoppingItem,
 } from "@/lib/core";
 import { RECIPES, ingredientById } from "@/lib/recipes";
 import { demoState, emptyState, normalizeState, type HouseholdState } from "@/lib/state";
@@ -59,6 +60,12 @@ function Stepper({ value, onChange, min = 0, max = 999, step = 1, label }: {
   );
 }
 
+const firstName = (name: string) => (name || "—").replace(/\s*\(demo\)/i, "").split(" ")[0];
+const variantNames = (variant: MealVariant, persons: Person[]) =>
+  variant.personIds
+    .map((id) => firstName(persons.find((p) => p.id === id)?.name ?? "—"))
+    .join(" + ");
+
 export default function TavolaApp({ locale, authConfigured }: { locale: Locale; authConfigured: boolean }) {
   const router = useRouter();
   const [state, setState] = useState<HouseholdState | null>(null);
@@ -102,13 +109,24 @@ export default function TavolaApp({ locale, authConfigured }: { locale: Locale; 
 
   const slots = useMemo(() => {
     if (!state) return [];
-    if (state.slots.length) return state.slots;
-    return generatePlan({ persons: state.persons, inventory: state.inventory, settings: state.settings, fixedMeals: state.fixedMeals });
+    // CR11 migration: old single-dish plans in multi-profile households
+    // regenerate unlocked slots into per-group variants (locked kept).
+    if (state.slots.length && !planNeedsVariantMigration(state.slots, state.persons)) {
+      return state.slots;
+    }
+    return generatePlan({
+      persons: state.persons, inventory: state.inventory, settings: state.settings,
+      existing: state.slots, fixedMeals: state.fixedMeals,
+    });
   }, [state]);
 
   useEffect(() => {
-    if (state && state.onboarded && !state.slots.length) {
-      update((s) => ({ ...s, slots: generatePlan({ persons: s.persons, inventory: s.inventory, settings: s.settings, fixedMeals: s.fixedMeals }) }));
+    if (state && state.onboarded
+      && (!state.slots.length || planNeedsVariantMigration(state.slots, state.persons))) {
+      update((s) => ({ ...s, slots: generatePlan({
+        persons: s.persons, inventory: s.inventory, settings: s.settings,
+        existing: s.slots, fixedMeals: s.fixedMeals,
+      }) }));
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [state?.onboarded]);
@@ -116,7 +134,6 @@ export default function TavolaApp({ locale, authConfigured }: { locale: Locale; 
   if (!state) return <main className="p-10 text-center">{t(locale, "common.loading")}</main>;
 
   const totals = planTotals(slots, state.persons, state.inventory, state.fixedMeals);
-  const recipeOf = (slot: PlanSlot) => RECIPES.find((r) => r.id === slot.recipeId);
 
   const regenerate = (settings = state.settings) =>
     update((s) => ({
@@ -241,27 +258,54 @@ export default function TavolaApp({ locale, authConfigured }: { locale: Locale; 
               <div key={day} className="card p-3">
                 <h2 className="font-display text-lg text-deepgreen">{t(locale, `day.${day}` as DictKey)}</h2>
                 {slots.filter((s) => s.day === day).map((slot) => {
-                  const recipe = recipeOf(slot);
                   const fixed = state.fixedMeals.find((f) => f.id === slot.fixedMealId);
                   const breakfastPeople = slot.fixedBreakfast
                     ? presentPersons(state.persons, slot.day, "breakfast") : [];
+                  const variants = slotVariants(slot, state.persons);
+                  const sharedBase = sharedBaseIngredients(slot, state.persons);
+                  const distinct = new Set(variants.map((v) => v.recipeId)).size;
                   return (
                     <button key={slot.meal} onClick={() => setSelected(slot)}
                       className="mt-2 block w-full rounded-2xl bg-parchment/70 p-3 text-left transition hover:bg-parchment">
                       <span className="text-[11px] font-bold uppercase tracking-wide text-olive">
                         {t(locale, `meal.${slot.meal}` as DictKey)}
                         {slot.fixedMealId || slot.fixedBreakfast ? ` · ${t(locale, "fixed.badge")}` : slot.locked ? " 🔒" : ""}{slot.leftover && !slot.fixedMealId ? ` · ${t(locale, "meal.leftover")}` : ""}
+                        {distinct > 1 ? ` · ${t(locale, "meal.preparations", { n: distinct })}` : ""}
                       </span>
-                      <span className="block text-sm font-semibold leading-snug">
-                        {slot.fixedBreakfast
-                          ? breakfastPeople.map((p) => `${p.name || "—"}: ${t(locale, `breakfast.${p.breakfast?.preset ?? "milkCereals"}` as DictKey)}`).join(" · ") || "—"
-                          : fixed ? t(locale, `fixed.${fixed.preset}` as DictKey)
-                          : slot.skipped ? t(locale, "meal.out") : recipe?.names[locale] ?? "—"}
-                      </span>
-                      {recipe && !slot.skipped && (
-                        <span className="mt-1 block text-xs text-ink/55">
-                          {slot.leftover ? 0 : recipe.minutes} {t(locale, "meal.minutes")} · {recipe.kcal} kcal
-                          {" · "}{t(locale, "week.whoEats", { n: presentPersons(state.persons, slot.day, slot.meal).length })}
+                      {slot.fixedBreakfast ? (
+                        <span className="block text-sm font-semibold leading-snug">
+                          {breakfastPeople.map((p) => `${firstName(p.name)}: ${t(locale, `breakfast.${p.breakfast?.preset ?? "milkCereals"}` as DictKey)}`).join(" · ") || "—"}
+                        </span>
+                      ) : fixed ? (
+                        <span className="block text-sm font-semibold leading-snug">
+                          {t(locale, `fixed.${fixed.preset}` as DictKey)}
+                        </span>
+                      ) : slot.skipped || !variants.length ? (
+                        <span className="block text-sm font-semibold leading-snug">{t(locale, "meal.out")}</span>
+                      ) : (
+                        <span className="mt-0.5 block space-y-1">
+                          {variants.map((variant) => {
+                            const recipe = RECIPES.find((r) => r.id === variant.recipeId);
+                            return (
+                              <span key={variant.personIds.join("-")} className="block text-sm leading-snug">
+                                {variants.length > 1 && (
+                                  <span className="font-bold text-deepgreen">{variantNames(variant, state.persons)}: </span>
+                                )}
+                                <span className="font-semibold">{recipe?.names[locale] ?? "—"}</span>
+                                {variant.leftover ? ` · ${t(locale, "meal.leftover")}` : ""}
+                              </span>
+                            );
+                          })}
+                          {sharedBase.length > 0 && (
+                            <span className="block text-xs font-semibold text-olive">
+                              {t(locale, "meal.sharedBase", {
+                                items: sharedBase.map((id) => ingredientById.get(id)?.names[locale] ?? id).join(" + "),
+                              })}
+                            </span>
+                          )}
+                          <span className="block text-xs text-ink/55">
+                            {t(locale, "week.whoEats", { n: presentPersons(state.persons, slot.day, slot.meal).length })}
+                          </span>
                         </span>
                       )}
                     </button>
@@ -364,9 +408,16 @@ function MealDetail({ locale, slot, state, onClose, patchSlot }: {
   locale: Locale; slot: PlanSlot; state: HouseholdState;
   onClose: () => void; patchSlot: (s: PlanSlot, p: Partial<PlanSlot>) => void;
 }) {
-  const recipe = RECIPES.find((r) => r.id === slot.recipeId);
   const servings = slot.servingsOverride ?? servingsFor(state.persons, slot.day, slot.meal);
-  const alternatives = alternativesFor(slot, state.persons, state.settings);
+  const variants = slotVariants(slot, state.persons);
+  const sharedBase = sharedBaseIngredients(slot, state.persons);
+  const swapVariant = (variant: MealVariant, recipeId: string) => {
+    const next = variants.map((v) =>
+      v.personIds.join("-") === variant.personIds.join("-")
+        ? { ...v, recipeId, leftover: undefined }
+        : v);
+    patchSlot(slot, { variants: next, recipeId: next[0]?.recipeId ?? null, skipped: false, leftover: next.some((v) => v.leftover) });
+  };
   return (
     <div className="fixed inset-0 z-50 flex items-end bg-ink/50 sm:items-center sm:justify-center" role="dialog" aria-modal="true">
       <div className="max-h-[92vh] w-full max-w-lg overflow-y-auto rounded-t-3xl bg-cream p-6 sm:rounded-3xl">
@@ -379,15 +430,27 @@ function MealDetail({ locale, slot, state, onClose, patchSlot }: {
             <h2 className="font-display text-2xl text-deepgreen">
               {slot.fixedBreakfast
                 ? presentPersons(state.persons, slot.day, "breakfast")
-                    .map((p) => `${p.name || "—"}: ${t(locale, `breakfast.${p.breakfast?.preset ?? "milkCereals"}` as DictKey)}`).join(" · ")
+                    .map((p) => `${firstName(p.name)}: ${t(locale, `breakfast.${p.breakfast?.preset ?? "milkCereals"}` as DictKey)}`).join(" · ")
                 : slot.fixedMealId
                   ? t(locale, `fixed.${state.fixedMeals.find((f) => f.id === slot.fixedMealId)?.preset ?? "custom"}` as DictKey)
-                  : slot.skipped ? t(locale, "meal.out") : recipe?.names[locale]}
+                  : slot.skipped ? t(locale, "meal.out")
+                  : variants.length > 1
+                    ? t(locale, "meal.preparations", { n: new Set(variants.map((v) => v.recipeId)).size })
+                    : RECIPES.find((r) => r.id === variants[0]?.recipeId)?.names[locale]}
             </h2>
             {(slot.fixedBreakfast || slot.fixedMealId) && (
               <p className="mt-1 font-semibold text-olive">{t(locale, "fixed.badge")}</p>
             )}
-            {recipe && <p className="text-sm text-ink/60">{recipe.minutes} {t(locale, "meal.minutes")} · {recipe.kcal} kcal · {recipe.protein}g protein</p>}
+            {variants.length > 1 && !slot.skipped && (
+              <p className="mt-1 text-sm text-ink/65">{t(locale, "meal.variantsHint")}</p>
+            )}
+            {sharedBase.length > 0 && !slot.skipped && (
+              <p className="mt-1 text-sm font-semibold text-olive">
+                {t(locale, "meal.sharedBase", {
+                  items: sharedBase.map((id) => ingredientById.get(id)?.names[locale] ?? id).join(" + "),
+                })}
+              </p>
+            )}
           </div>
           <button onClick={onClose} className="btn-ghost !px-3 !py-1" aria-label={t(locale, "meal.close")}>✕</button>
         </div>
@@ -406,44 +469,64 @@ function MealDetail({ locale, slot, state, onClose, patchSlot }: {
         </div>
         )}
 
-        {recipe && !slot.skipped && (
-          <>
-            <h3 className="mt-6 font-semibold text-deepgreen">{t(locale, "meal.ingredients")}</h3>
-            <ul className="mt-2 space-y-1 text-sm">
-              {recipe.ingredients.map((ing) => {
-                const def = ingredientById.get(ing.id);
-                return (
-                  <li key={ing.id} className="flex justify-between border-b border-sand/60 py-1">
-                    <span>{def?.names[locale] ?? ing.id}</span>
-                    <span className="font-semibold">{fmtQty(ing.qty * servings, def?.unit ?? "g")}</span>
-                  </li>
-                );
-              })}
-            </ul>
-            <h3 className="mt-6 font-semibold text-deepgreen">{t(locale, "meal.steps")}</h3>
-            <ol className="mt-2 list-decimal space-y-1 pl-5 text-sm text-ink/80">
-              {recipe.steps[locale].map((s) => <li key={s}>{s}</li>)}
-            </ol>
-          </>
-        )}
-
-        {!slot.fixedBreakfast && !slot.fixedMealId && (<>
-        <h3 className="mt-6 font-semibold text-deepgreen">{t(locale, "meal.alternatives")}</h3>
-        <div className="mt-2 space-y-2">
-          {alternatives.map(({ recipe: alt, costDelta, kcalDelta }) => (
-            <button key={alt.id} className="flex w-full items-center justify-between rounded-2xl bg-white p-3 text-left ring-1 ring-sand"
-              onClick={() => { patchSlot(slot, { recipeId: alt.id, skipped: false, leftover: false }); }}>
-              <span>
-                <span className="block font-semibold">{alt.names[locale]}</span>
-                <span className="text-xs text-ink/55">{alt.minutes} {t(locale, "meal.minutes")} · {alt.kcal} kcal</span>
-              </span>
-              <span className="text-sm font-semibold text-terracotta">
-                {costDelta >= 0 ? "+" : ""}€{costDelta.toFixed(2)} · {kcalDelta >= 0 ? "+" : ""}{kcalDelta} kcal
-              </span>
-            </button>
-          ))}
-        </div>
-        </>)}
+        {!slot.skipped && variants.map((variant) => {
+          const recipe = RECIPES.find((r) => r.id === variant.recipeId);
+          if (!recipe) return null;
+          const vServings = variantServings(slot, variant, state.persons);
+          const names = variantNames(variant, state.persons);
+          const alternatives = alternativesFor(slot, state.persons, state.settings, 4, variant.personIds);
+          return (
+            <section key={variant.personIds.join("-")} className="mt-6 rounded-3xl bg-white p-4 ring-1 ring-sand">
+              <h3 className="font-display text-xl text-deepgreen">
+                {variants.length > 1
+                  ? `${t(locale, "meal.forGroup", { names })}: ${recipe.names[locale]}`
+                  : recipe.names[locale]}
+                {variant.leftover ? ` · ${t(locale, "meal.leftover")}` : ""}
+              </h3>
+              <p className="text-sm text-ink/60">
+                {variant.leftover ? 0 : recipe.minutes} {t(locale, "meal.minutes")} · {recipe.kcal} kcal · {recipe.protein}g protein
+                {" · "}{vServings} {t(locale, "meal.servings")}
+              </p>
+              <h4 className="mt-4 font-semibold text-deepgreen">{t(locale, "meal.ingredients")}</h4>
+              <ul className="mt-2 space-y-1 text-sm">
+                {recipe.ingredients.map((ing) => {
+                  const def = ingredientById.get(ing.id);
+                  return (
+                    <li key={ing.id} className="flex justify-between border-b border-sand/60 py-1">
+                      <span>{def?.names[locale] ?? ing.id}</span>
+                      <span className="font-semibold">{fmtQty(ing.qty * vServings, def?.unit ?? "g")}</span>
+                    </li>
+                  );
+                })}
+              </ul>
+              <h4 className="mt-4 font-semibold text-deepgreen">{t(locale, "meal.steps")}</h4>
+              <ol className="mt-2 list-decimal space-y-1 pl-5 text-sm text-ink/80">
+                {recipe.steps[locale].map((s) => <li key={s}>{s}</li>)}
+              </ol>
+              {!slot.fixedBreakfast && !slot.fixedMealId && (<>
+                <h4 className="mt-5 font-semibold text-deepgreen">
+                  {variants.length > 1
+                    ? t(locale, "meal.swapFor", { names })
+                    : t(locale, "meal.alternatives")}
+                </h4>
+                <div className="mt-2 space-y-2">
+                  {alternatives.map(({ recipe: alt, costDelta, kcalDelta }) => (
+                    <button key={alt.id} className="flex w-full items-center justify-between gap-2 rounded-2xl bg-parchment/70 p-3 text-left ring-1 ring-sand"
+                      onClick={() => swapVariant(variant, alt.id)}>
+                      <span>
+                        <span className="block font-semibold">{alt.names[locale]}</span>
+                        <span className="text-xs text-ink/55">{alt.minutes} {t(locale, "meal.minutes")} · {alt.kcal} kcal</span>
+                      </span>
+                      <span className="shrink-0 text-sm font-semibold text-terracotta">
+                        {costDelta >= 0 ? "+" : ""}€{costDelta.toFixed(2)} · {kcalDelta >= 0 ? "+" : ""}{kcalDelta} kcal
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </>)}
+            </section>
+          );
+        })}
       </div>
     </div>
   );
