@@ -74,6 +74,7 @@ const RECIPE_CATEGORY: Record<string, CatalogCategory> = {
   mustard: "spices", coffee: "breakfastSweets", tea: "drinks",
   oat_milk: "drinks", orange_juice: "drinks", apple_juice: "drinks",
   mineral_water: "drinks",
+  biscuits: "breakfastSweets", snack_cake: "breakfastSweets", frozen_pizza: "frozen",
   dish_soap: "other", toilet_paper: "other", paper_towels: "other",
 };
 
@@ -334,7 +335,6 @@ const EXTRAS3: CatalogEntry[] = [
     ["muffins", "Muffins", "Muffin", "Muffins", "pc", 4],
   ]),
   ...rows("frozen", [
-    ["frozen_pizza", "Frozen pizza", "Pizza surgelata", "Tiefkühlpizza", "pc", 1],
     ["frozen_fries", "Frozen fries", "Patatine surgelate", "Tiefkühl-Pommes", "g", 1000],
     ["frozen_veg_mix", "Frozen mixed vegetables", "Verdure miste surgelate", "Tiefkühl-Gemüsemischung", "g", 750],
     ["frozen_spinach", "Frozen spinach", "Spinaci surgelati", "Tiefkühlspinat", "g", 450],
@@ -410,7 +410,6 @@ const EXTRAS3: CatalogEntry[] = [
     ["popcorn", "Popcorn", "Popcorn", "Popcorn", "g", 200],
     ["pretzel_sticks", "Pretzel sticks", "Salatini", "Salzstangen", "g", 250],
     ["roasted_peanuts", "Roasted peanuts", "Arachidi tostate", "Geröstete Erdnüsse", "g", 200],
-    ["biscuits", "Biscuits", "Biscotti", "Kekse", "g", 300],
     ["waffles", "Waffles", "Waffle", "Waffeln", "pc", 6],
     ["pancake_mix", "Pancake mix", "Preparato per pancake", "Pfannkuchen-Mischung", "g", 400],
   ]),
@@ -503,4 +502,172 @@ export function bucketForDate(iso: string, today = new Date()): ExpiryBucket {
   if (days <= 12) return "nextWeek";
   if (days <= 30) return "afterNextWeek";
   return "longLife";
+}
+
+/* ---------------- Subgroups (feedback point 4) ----------------
+ * The flat 410-item list was too much reading. Each category splits into
+ * small subgroups with an icon; inside a subgroup items sort A–Z in the
+ * UI language. Assignment is by id below; anything unlisted falls into
+ * the category's first (general) subgroup, so new items never vanish. */
+export interface CatalogSubgroup {
+  id: string;
+  category: CatalogCategory;
+  icon: string;
+  names: Record<Locale, string>;
+}
+const sub = (category: CatalogCategory, id: string, icon: string, en: string, it: string, de: string): CatalogSubgroup =>
+  ({ id, category, icon, names: { en, it, de } });
+
+export const CATALOG_SUBGROUPS: CatalogSubgroup[] = [
+  sub("fridge", "milkYogurt", "🥛", "Milk, yogurt & quark", "Latte, yogurt e quark", "Milch, Joghurt & Quark"),
+  sub("fridge", "cheese", "🧀", "Cheese", "Formaggi", "Käse"),
+  sub("fridge", "eggsButter", "🥚", "Eggs, butter & cream", "Uova, burro e panna", "Eier, Butter & Sahne"),
+  sub("fridge", "freshPasta", "🍝", "Fresh pasta & dough", "Pasta fresca e impasti", "Frische Pasta & Teig"),
+  sub("fridge", "dipsSpreads", "🥣", "Dips & spreads", "Salse e creme", "Dips & Aufstriche"),
+  sub("fridge", "plantProtein", "🌱", "Tofu & plant protein", "Tofu e proteine vegetali", "Tofu & Pflanzenprotein"),
+  sub("meat", "poultry", "🍗", "Poultry", "Pollame", "Geflügel"),
+  sub("meat", "beef", "🥩", "Beef", "Manzo", "Rind"),
+  sub("meat", "pork", "🐖", "Pork", "Maiale", "Schwein"),
+  sub("meat", "lambVeal", "🐑", "Lamb & veal", "Agnello e vitello", "Lamm & Kalb"),
+  sub("meat", "coldCuts", "🥓", "Cold cuts & ham", "Salumi e prosciutto", "Aufschnitt & Schinken"),
+  sub("meat", "sausages", "🌭", "Sausages & ready meat", "Salsicce e carne pronta", "Würste & Fertigfleisch"),
+  sub("fish", "freshFish", "🐟", "Fresh fish", "Pesce fresco", "Frischer Fisch"),
+  sub("fish", "cannedSmoked", "🥫", "Canned & smoked", "In scatola e affumicato", "Dose & geräuchert"),
+  sub("fish", "seafood", "🦐", "Seafood", "Frutti di mare", "Meeresfrüchte"),
+  sub("vegetables", "saladsLeaves", "🥗", "Salads & leaves", "Insalate e foglie", "Salate & Blätter"),
+  sub("vegetables", "rootsOnions", "🥔", "Potatoes, roots & onions", "Patate, radici e cipolle", "Kartoffeln, Wurzeln & Zwiebeln"),
+  sub("vegetables", "cookingVeg", "🍆", "Vegetables to cook", "Verdure da cuocere", "Gemüse zum Kochen"),
+  sub("vegetables", "herbs", "🌿", "Fresh herbs & chili", "Erbe fresche e peperoncino", "Frische Kräuter & Chili"),
+  sub("fruit", "everydayFruit", "🍎", "Everyday fruit", "Frutta di tutti i giorni", "Alltagsobst"),
+  sub("fruit", "berries", "🍓", "Berries", "Frutti di bosco", "Beeren"),
+  sub("fruit", "stoneMelon", "🍑", "Stone fruit & melon", "Pesche, susine e melone", "Steinobst & Melone"),
+  sub("fruit", "tropical", "🥭", "Tropical & citrus special", "Tropicale e speciali", "Tropisch & Spezial"),
+  sub("pantry", "cansJars", "🥫", "Cans & jars", "Scatole e vasetti", "Dosen & Gläser"),
+  sub("pantry", "legumes", "🫘", "Beans, lentils & peas", "Fagioli, lenticchie e piselli", "Bohnen, Linsen & Erbsen"),
+  sub("pantry", "flourBaking", "🌾", "Flour & baking", "Farine e dolci da forno", "Mehl & Backen"),
+  sub("pantry", "nutsSeeds", "🥜", "Nuts, seeds & dried fruit", "Frutta secca e semi", "Nüsse, Samen & Trockenobst"),
+  sub("pantry", "oilsVinegars", "🫒", "Oils, vinegars & syrups", "Oli, aceti e sciroppi", "Öle, Essig & Sirup"),
+  sub("pastaRice", "pasta", "🍝", "Pasta", "Pasta", "Pasta"),
+  sub("pastaRice", "rice", "🍚", "Rice", "Riso", "Reis"),
+  sub("pastaRice", "noodles", "🍜", "Asian noodles", "Noodles asiatici", "Asia-Nudeln"),
+  sub("pastaRice", "grains", "🌾", "Other grains", "Altri cereali", "Andere Getreide"),
+  sub("bread", "loavesRolls", "🍞", "Loaves & rolls", "Pane e panini", "Brot & Brötchen"),
+  sub("bread", "flatbreads", "🫓", "Flatbreads & wraps", "Focacce e tortilla", "Fladenbrote & Wraps"),
+  sub("bread", "crispSnacks", "🥨", "Crispbread & crackers", "Pane croccante e cracker", "Knäckebrot & Cracker"),
+  sub("bread", "sweetBakery", "🧁", "Cake & sweet bakery", "Torte e dolci da forno", "Kuchen & Süßgebäck"),
+  sub("frozen", "frozenVeg", "🥦", "Frozen vegetables", "Verdure surgelate", "Tiefkühlgemüse"),
+  sub("frozen", "frozenMeals", "🍕", "Frozen meals", "Piatti surgelati", "Tiefkühlgerichte"),
+  sub("frozen", "frozenFishMeat", "🍤", "Frozen fish & meat", "Pesce e carne surgelati", "Tiefkühl-Fisch & Fleisch"),
+  sub("frozen", "iceCreamFruit", "🍦", "Ice cream & frozen fruit", "Gelato e frutta surgelata", "Eis & Tiefkühlobst"),
+  sub("spices", "driedSpices", "🌶️", "Dried spices", "Spezie secche", "Getrocknete Gewürze"),
+  sub("spices", "herbMixes", "🌿", "Herb mixes", "Miscele di erbe", "Kräutermischungen"),
+  sub("spices", "saucesPastes", "🧴", "Sauces & pastes", "Salse e paste", "Saucen & Pasten"),
+  sub("drinks", "waterJuice", "🧃", "Water & juice", "Acqua e succhi", "Wasser & Saft"),
+  sub("drinks", "softDrinks", "🥤", "Soft drinks", "Bibite", "Softdrinks"),
+  sub("drinks", "coffeeTea", "☕", "Coffee & tea", "Caffè e tè", "Kaffee & Tee"),
+  sub("drinks", "alcohol", "🍺", "Beer & wine", "Birra e vino", "Bier & Wein"),
+  sub("breakfastSweets", "cereals", "🥣", "Cereals, oats & coffee", "Cereali, avena e caffè", "Müsli, Hafer & Kaffee"),
+  sub("breakfastSweets", "sweetSpreads", "🍯", "Honey & sweet spreads", "Miele e creme dolci", "Honig & süße Aufstriche"),
+  sub("breakfastSweets", "snacksSweets", "🍫", "Snacks & sweets", "Snack e dolci", "Snacks & Süßes"),
+  sub("other", "cleaning", "🧽", "Cleaning", "Pulizia", "Reinigung"),
+  sub("other", "paper", "🧻", "Paper & foil", "Carta e pellicole", "Papier & Folien"),
+  sub("other", "bathroom", "🧴", "Bathroom", "Bagno", "Bad"),
+  sub("other", "pets", "🐾", "Pets", "Animali", "Haustiere"),
+];
+
+const SUBGROUP_OF: Record<string, string> = {};
+const assign = (subgroup: string, ids: string) => {
+  for (const id of ids.split(/\s+/).filter(Boolean)) SUBGROUP_OF[id] = subgroup;
+};
+assign("milkYogurt", "milk yogurt_greek quark skyr cottage_cheese kefir buttermilk chocolate_milk fruit_yogurt pudding rice_pudding plant_yogurt soy_milk almond_milk sour_cream creme_fraiche");
+assign("cheese", "gouda mozzarella parmesan feta ricotta cream_cheese mascarpone burrata camembert brie emmental cheddar halloumi provolone pecorino");
+assign("eggsButter", "egg butter cream margarine");
+assign("freshPasta", "fresh_pasta gnocchi ravioli tortellini puff_pastry pizza_dough fresh_yeast");
+assign("dipsSpreads", "hummus guacamole tzatziki mayonnaise ketchup salad_dressing coleslaw sauerkraut");
+assign("plantProtein", "tofu tempeh seitan");
+assign("poultry", "chicken_breast turkey_breast chicken_wings chicken_thigh whole_chicken duck_breast");
+assign("beef", "ground_beef beef_steak mixed_mince beef_goulash");
+assign("pork", "pork_chop pork_fillet pork_mince pork_schnitzel");
+assign("lambVeal", "lamb_chop lamb_mince veal");
+assign("coldCuts", "ham bacon salami mortadella prosciutto chorizo pepperoni leberwurst fleischwurst turkey_slices chicken_slices");
+assign("sausages", "pork_sausage wiener cevapcici ready_meatballs");
+assign("freshFish", "salmon_fillet cod_fillet tuna_steak sea_bass sea_bream trout mackerel herring");
+assign("cannedSmoked", "tuna_canned sardines_canned anchovies smoked_salmon herring_salad");
+assign("seafood", "shrimp calamari mussels octopus crab surimi fish_fingers");
+assign("saladsLeaves", "lettuce spinach cucumber rocket lambs_lettuce iceberg romaine pak_choi bean_sprouts");
+assign("rootsOnions", "potato sweet_potato carrot onion garlic ginger beetroot parsnip celeriac red_onion shallot radish spring_onion leek celery fennel");
+assign("cookingVeg", "tomato cherry_tomato bell_pepper zucchini eggplant mushroom broccoli cauliflower green_beans kale white_cabbage red_cabbage savoy_cabbage brussels_sprouts asparagus artichoke corn_cob fresh_peas pumpkin butternut edamame shiitake porcini");
+assign("herbs", "basil parsley dill coriander mint rosemary thyme chives chili_pepper");
+assign("everydayFruit", "apple banana lemon pear orange mandarin grapefruit lime kiwi grapes");
+assign("berries", "strawberries blueberries raspberries blackberries cherries");
+assign("stoneMelon", "peach nectarine plum apricot melon watermelon fig persimmon");
+assign("tropical", "avocado mango pineapple pomegranate passion_fruit coconut");
+assign("cansJars", "canned_tomato olives roasted_peppers sun_dried_tomato capers tomato_paste passata canned_peas canned_mushrooms vegetable_stock chicken_stock pesto coconut_milk");
+assign("legumes", "lentils_red chickpeas black_beans kidney_beans white_beans borlotti_beans dried_beans brown_lentils split_peas");
+assign("flourBaking", "flour wholemeal_flour chickpea_flour cornflour baking_powder dry_yeast vanilla_sugar cocoa polenta breadcrumbs sugar brown_sugar powdered_sugar salt");
+assign("nutsSeeds", "walnuts almonds raisins dates dried_apricots sunflower_seeds pumpkin_seeds chia_seeds flaxseed sesame_seeds pine_nuts cashews hazelnuts pistachios dark_chocolate milk_chocolate");
+assign("oilsVinegars", "olive_oil balsamic_vinegar apple_cider_vinegar white_vinegar sunflower_oil rapeseed_oil coconut_oil sesame_oil maple_syrup");
+assign("pasta", "spaghetti penne fusilli tagliatelle lasagne_sheets macaroni rigatoni farfalle orzo spaetzle");
+assign("rice", "rice risotto_rice basmati_rice jasmine_rice brown_rice wild_rice sushi_rice");
+assign("noodles", "rice_noodles udon soba instant_noodles");
+assign("grains", "quinoa couscous bulgur millet barley semolina spelt");
+assign("loavesRolls", "wholegrain_bread toast_bread bread_roll rye_bread sourdough ciabatta baguette pretzel brioche");
+assign("flatbreads", "tortilla_wrap pita naan");
+assign("crispSnacks", "crispbread rusks crackers rice_cakes breadsticks");
+assign("sweetBakery", "croissant cake muffins");
+assign("frozenVeg", "frozen_peas corn frozen_veg_mix frozen_spinach frozen_broccoli frozen_cauliflower frozen_green_beans frozen_corn frozen_herbs");
+assign("frozenMeals", "frozen_pizza frozen_fries gyoza frozen_bread_rolls");
+assign("frozenFishMeat", "frozen_fish frozen_shrimp frozen_chicken frozen_meatballs");
+assign("iceCreamFruit", "frozen_berries frozen_mango ice_cream");
+assign("driedSpices", "black_pepper paprika_spice cumin turmeric cinnamon curry_powder chili_flakes nutmeg garam_masala ras_el_hanout");
+assign("herbMixes", "oregano bay_leaves mixed_herbs herbes_de_provence");
+assign("saucesPastes", "soy_sauce curry_paste mustard tabasco sriracha bbq_sauce worcestershire pesto_rosso vegetable_bouillon_powder");
+assign("waterJuice", "mineral_water sparkling_water orange_juice apple_juice grape_juice multivitamin_juice smoothie coconut_water oat_milk apple_spritzer");
+assign("softDrinks", "cola lemonade iced_tea kombucha");
+assign("coffeeTea", "tea espresso_beans coffee_capsules herbal_tea");
+assign("alcohol", "beer alcohol_free_beer white_wine red_wine prosecco");
+assign("cereals", "oats muesli cornflakes granola chocolate_muesli pancake_mix coffee");
+assign("sweetSpreads", "honey peanut_butter jam apricot_jam almond_butter speculoos_spread chocolate_spread");
+assign("snacksSweets", "biscuits snack_cake mixed_nuts protein_bar muesli_bar chocolate_bar gummy_bears crisps tortilla_chips popcorn pretzel_sticks roasted_peanuts biscuits waffles");
+assign("cleaning", "dish_soap laundry_detergent dishwasher_tabs trash_bags sponges cleaning_spray");
+assign("paper", "toilet_paper paper_towels aluminium_foil baking_paper cling_film tissues batteries");
+assign("bathroom", "shampoo toothpaste soap");
+assign("pets", "cat_food dog_food");
+
+export function subgroupOf(entry: CatalogEntry): CatalogSubgroup {
+  const id = SUBGROUP_OF[entry.id];
+  return CATALOG_SUBGROUPS.find((g) => g.id === id && g.category === entry.category)
+    ?? CATALOG_SUBGROUPS.find((g) => g.category === entry.category)!;
+}
+
+/** Subgroups of a category that have items, with A–Z entries in `locale`. */
+export function subgroupsInCategory(
+  category: CatalogCategory, locale: Locale,
+): { subgroup: CatalogSubgroup; entries: CatalogEntry[] }[] {
+  return CATALOG_SUBGROUPS
+    .filter((g) => g.category === category)
+    .map((subgroup) => ({
+      subgroup,
+      entries: CATALOG
+        .filter((e) => e.category === category && subgroupOf(e).id === subgroup.id)
+        .sort((a, b) => a.names[locale].localeCompare(b.names[locale], locale)),
+    }))
+    .filter((g) => g.entries.length > 0);
+}
+
+/** Frequently/recently used: catalogue entries already in the inventory,
+ *  most-stocked first — one tap to re-add the usual things. */
+export function frequentEntries(
+  inventory: { ingredientId: string }[], limit = 12,
+): CatalogEntry[] {
+  const counts = new Map<string, number>();
+  for (const item of inventory) {
+    if (item.ingredientId && catalogById.has(item.ingredientId)) {
+      counts.set(item.ingredientId, (counts.get(item.ingredientId) ?? 0) + 1);
+    }
+  }
+  return [...counts.entries()]
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, limit)
+    .map(([id]) => catalogById.get(id)!);
 }
