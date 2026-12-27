@@ -14,8 +14,12 @@ type RouteContext = { params: Promise<{ path: string[] }> };
  * redirected to the app (session still valid) or to a clean login
  * with a "session expired" message. Fetch/API calls keep JSON.
  */
-export async function GET(request: NextRequest, context: RouteContext) {
-  const response = await handler.GET(request, context);
+async function handle(
+  method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE",
+  request: NextRequest,
+  context: RouteContext,
+) {
+  const response = await handler[method](request, context);
   if (!shouldInterceptAuthError(request.method, response.status, request.headers)) {
     return response;
   }
@@ -31,4 +35,8 @@ export async function GET(request: NextRequest, context: RouteContext) {
   return redirect;
 }
 
-export const { POST, PUT, PATCH, DELETE } = handler;
+export const GET = (r: NextRequest, c: RouteContext) => handle("GET", r, c);
+export const POST = (r: NextRequest, c: RouteContext) => handle("POST", r, c);
+export const PUT = (r: NextRequest, c: RouteContext) => handle("PUT", r, c);
+export const PATCH = (r: NextRequest, c: RouteContext) => handle("PATCH", r, c);
+export const DELETE = (r: NextRequest, c: RouteContext) => handle("DELETE", r, c);

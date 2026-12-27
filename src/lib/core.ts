@@ -779,11 +779,22 @@ export function inventoryCoverage(
     if (!def || need <= 0) continue;
     const stock = (byIngredient.get(id) ?? []).reduce((a, l) => a + l.qty, 0);
     let left = need;
-    for (const lot of byIngredient.get(id) ?? []) {
+    const lotsFor = byIngredient.get(id) ?? [];
+    // CR43: share the need across urgent lots first (prosciutto cotto
+    // AND crudo both enter the dish) instead of FIFO exhausting one.
+    const urgentLots = lotsFor.filter((l) => l.days <= 7);
+    if (urgentLots.length > 1) {
+      const share = need / urgentLots.length;
+      for (const lot of urgentLots) {
+        const take = Math.min(left, lot.remaining, share);
+        lot.remaining -= take; left -= take;
+      }
+    }
+    for (const lot of lotsFor) {
+      if (left <= 0) break;
       const take = Math.min(left, lot.remaining);
       lot.remaining -= take;
       left -= take;
-      if (left <= 0) break;
     }
     const covered = need - left;
     needEqAll += need / def.packSize;
@@ -903,6 +914,14 @@ export function generatePlan(input: GenerateInput): PlanSlot[] {
       (lotsByIngredient.get(id) ?? []).filter((l) => l.remaining > 0 && l.days >= day - 1);
     const deductStock = (id: string, qty: number, day: number) => {
       let left = qty;
+      const urgentLots = usableLots(id, day).filter((l) => l.days <= 7);
+      if (urgentLots.length > 1) {
+        const share = qty / urgentLots.length;
+        for (const lot of urgentLots) {
+          const take = Math.min(left, lot.remaining, share);
+          lot.remaining -= take; left -= take;
+        }
+      }
       for (const lot of usableLots(id, day)) {
         const take = Math.min(left, lot.remaining);
         lot.remaining -= take;
@@ -931,7 +950,7 @@ export function generatePlan(input: GenerateInput): PlanSlot[] {
      *  weighted by quantity covered and expiry urgency, minus a penalty
      *  for the part that must be bought. */
     const inventoryScore = (r: Recipe, servings: number, day: number): number => {
-      let impTotal = 0, coveredScore = 0, uncoveredImp = 0, exhaustBonus = 0;
+      let impTotal = 0, coveredScore = 0, uncoveredImp = 0, exhaustBonus = 0, urgentFirstUse = 0;
       const heroes = new Set(heroIngredients(r));
       for (const i of r.ingredients) {
         const need = i.qty * servings;
@@ -946,6 +965,11 @@ export function generatePlan(input: GenerateInput): PlanSlot[] {
           weighted += take * urgencyWeight(lot);
           if (take > 0 && lot.remaining - take <= 1e-9 && lot.days <= 7
             && !STAPLE_IDS.has(i.id)) exhaustBonus += 2;
+          // CR43: an untouched urgent lot (prosciutto crudo expiring
+          // this week) must enter the plan: first use wins over
+          // variety/frequency nudges, declared via lot name in UI.
+          if (take > 0 && lot.days <= 7 && lot.remaining >= lot.qty - 1e-9
+            && !STAPLE_IDS.has(i.id)) urgentFirstUse += 15;
           left -= take;
           if (left <= 0) break;
         }
@@ -960,7 +984,7 @@ export function generatePlan(input: GenerateInput): PlanSlot[] {
       // ingredients must win over a marginally more varied one.
       return 26 * (coveredScore / impTotal)
         - 16 * (uncoveredImp / impTotal)
-        + Math.min(10, exhaustBonus);
+        + Math.min(10, exhaustBonus) + Math.min(50, urgentFirstUse);
     };
     // CR25 family rules tracked per group / week.
     const groupPastaSlots = new Map<string, number>();

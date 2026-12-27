@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import {
-  authErrorRedirectPath, isBrowserNavigation, shouldInterceptAuthError,
+  authErrorRedirectPath, cleanAuthLandingPath, isBrowserNavigation, shouldInterceptAuthError,
 } from "../src/lib/auth/callback";
 
 const htmlNav = new Headers({ accept: "text/html,application/xhtml+xml" });
@@ -15,7 +15,7 @@ describe("CR35 auth callback errors never show raw JSON", () => {
 
   it("leaves API/fetch JSON errors and successes alone", () => {
     expect(shouldInterceptAuthError("GET", 400, jsonFetch)).toBe(false);
-    expect(shouldInterceptAuthError("POST", 400, htmlNav)).toBe(false);
+    expect(shouldInterceptAuthError("POST", 400, htmlNav)).toBe(true); // CR42 form_post reload
     expect(shouldInterceptAuthError("GET", 302, htmlNav)).toBe(false);
     expect(isBrowserNavigation(jsonFetch)).toBe(false);
   });
@@ -33,6 +33,15 @@ describe("CR35 auth callback errors never show raw JSON", () => {
     expect(layout).toContain("export const viewport");
     expect(layout).toContain('width: "device-width"');
     expect(layout).toContain("initialScale: 1");
+  });
+
+  it("CR42: reloaded verifier URL with session lands clean, first exchange untouched", () => {
+    const v = new URLSearchParams("neon_auth_session_verifier=abc");
+    expect(cleanAuthLandingPath("/it/app", v, true)).toBe("/it/app");
+    expect(cleanAuthLandingPath("/it/app", v, false)).toBeNull();
+    const err = new URLSearchParams("error=VERIFICATION_NOT_FOUND");
+    expect(cleanAuthLandingPath("/it/app", err, true)).toBe("/it/app");
+    expect(cleanAuthLandingPath("/it/app", new URLSearchParams(), true)).toBeNull();
   });
 
   it("Google sign-in uses absolute callback + error callback", () => {

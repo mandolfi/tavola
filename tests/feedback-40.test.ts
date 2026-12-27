@@ -144,6 +144,7 @@ describe("CR40 urgent fridge items (Marco screenshot)", () => {
         // Cold cuts / cheese family must actually enter the plan.
         const declaredNames = cov.toUseNow.map((x) => x.name);
         expect(declaredNames, mode).not.toContain("Prosciutto cotto");
+        expect(declaredNames, mode).not.toContain("Prosciutto crudo"); // CR43
       }
     } finally {
       setCustomRecipes([]);

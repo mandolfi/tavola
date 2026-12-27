@@ -1,5 +1,6 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { auth, authConfigured } from "./lib/auth/server";
+import { SESSION_TOKEN_COOKIE, cleanAuthLandingPath } from "./lib/auth/callback";
 import type { Locale } from "./lib/core";
 import {
   LOCALE_COOKIE, isPrefetchRequest, localeFromPath, localeRedirect, loginPath,
@@ -42,6 +43,17 @@ export default async function proxy(request: NextRequest) {
 
   const locale = localeFromPath(pathname);
   if (!locale) return NextResponse.next();
+
+  // CR42: reloaded one-time verifier URL after a successful exchange
+  // (Desktop-site toggle reload) must land clean, never re-exchange.
+  const cleanLanding = cleanAuthLandingPath(
+    pathname,
+    request.nextUrl.searchParams,
+    Boolean(request.cookies.get(SESSION_TOKEN_COOKIE)?.value),
+  );
+  if (cleanLanding) {
+    return NextResponse.redirect(new URL(cleanLanding, request.url));
+  }
 
   if (pathname === `/${locale}/app` || pathname.startsWith(`/${locale}/app/`)) {
     if (!authConfigured) return NextResponse.next();

@@ -11,6 +11,7 @@ export const viewport: Viewport = {
 };
 
 export const metadata: Metadata = {
+  other: { "mobile-web-app-capable": "yes" },
   title: "Tavola — weekly meal planning & optimized groceries",
   description: "Plan your family's week of meals and fill your real Picnic cart with real prices.",
 };

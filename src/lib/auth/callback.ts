@@ -31,5 +31,37 @@ export function shouldInterceptAuthError(
   status: number,
   headers: Headers,
 ): boolean {
-  return method === "GET" && status >= 400 && isBrowserNavigation(headers);
+  // CR42: any method — a form_post callback reload (POST) showed the
+  // same raw JSON. Fetch/API calls are still excluded by headers.
+  void method;
+  return status >= 400 && isBrowserNavigation(headers);
+}
+
+export const SESSION_VERIFIER_PARAM = "neon_auth_session_verifier";
+export const SESSION_TOKEN_COOKIE = "__Secure-neon-auth.session_token";
+
+/**
+ * CR42: Neon lands the Google login on /{locale}/app with a one-time
+ * verifier param; the middleware exchanges it and redirects clean.
+ * If that URL is reloaded after the exchange (Chrome Android toggling
+ * "Desktop site" reloads the page), the verifier is consumed and Neon
+ * answers VERIFICATION_NOT_FOUND. When a session token cookie already
+ * exists the exchange already happened: strip the one-time params and
+ * land clean instead of exchanging again. Without a session token the
+ * first exchange must still run (return null).
+ */
+export function cleanAuthLandingPath(
+  pathname: string,
+  searchParams: URLSearchParams,
+  hasSessionToken: boolean,
+): string | null {
+  const hasVerifier = searchParams.has(SESSION_VERIFIER_PARAM);
+  const error = searchParams.get("error");
+  if (!hasVerifier && !error) return null;
+  if (!hasSessionToken && hasVerifier && !error) return null;
+  const clean = new URLSearchParams(searchParams);
+  clean.delete(SESSION_VERIFIER_PARAM);
+  clean.delete("error");
+  const query = clean.toString();
+  return query ? `${pathname}?${query}` : pathname;
 }
