@@ -5,6 +5,15 @@
 // recipe uses them (they still subtract from the shopping list by id/name).
 import { INGREDIENTS, ingredientById, type Locale } from "./recipes";
 import type { Location } from "./core";
+import { INGREDIENT_ICONS } from "./catalog-icons";
+
+export { INGREDIENT_ICONS };
+
+/** Per-ingredient icon (CR10); null when no sensible emoji exists —
+ *  never fall back to the subgroup icon, which depicts another food. */
+export function iconFor(entry: CatalogEntry): string | null {
+  return INGREDIENT_ICONS[entry.id] || null;
+}
 
 export type CatalogCategory =
   | "fridge" | "meat" | "fish" | "vegetables" | "fruit" | "pantry"

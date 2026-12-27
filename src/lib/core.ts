@@ -56,6 +56,66 @@ export interface InventoryItem {
   expiryBucket?: "thisWeek" | "nextWeek" | "afterNextWeek" | "longLife";
 }
 
+export type InventoryEditOutcome = "updated" | "removed" | "merged" | "notFound";
+
+/** Display order of the at-home list: fridge, freezer, pantry; soonest
+ *  expiry first inside each. Used by the UI and by "save & next". */
+export function inventoryDisplayOrder(inventory: InventoryItem[]): InventoryItem[] {
+  return (["fridge", "freezer", "pantry"] as Location[]).flatMap((loc) =>
+    inventory.filter((i) => i.location === loc)
+      .slice()
+      .sort((a, b) => a.expiresOn.localeCompare(b.expiresOn) || a.id.localeCompare(b.id)));
+}
+
+/**
+ * Apply an edit to one inventory entry (CR9 mini popup).
+ * - qty <= 0 removes the entry ("finished").
+ * - Duplicates with a different expiry/location stay separate on purpose
+ *   (e.g. eggs expiring this week + eggs expiring next week).
+ * - If the edited entry becomes identical to another one (same ingredient
+ *   or free-text name, unit, pack size, location AND expiry date), the two
+ *   merge into the other entry with summed quantity — predictable, never
+ *   a silent merge across different expiries.
+ */
+export function applyInventoryEdit(
+  inventory: InventoryItem[],
+  id: string,
+  patch: Partial<Pick<InventoryItem, "qty" | "unit" | "packSize" | "location" | "expiresOn" | "expiryBucket">>,
+): { inventory: InventoryItem[]; outcome: InventoryEditOutcome; mergedIntoId?: string } {
+  const current = inventory.find((i) => i.id === id);
+  if (!current) return { inventory, outcome: "notFound" };
+  const edited: InventoryItem = { ...current, ...patch };
+  edited.qty = Math.round(edited.qty * 100) / 100;
+  if (!(edited.qty > 0)) {
+    return { inventory: inventory.filter((i) => i.id !== id), outcome: "removed" };
+  }
+  const sameFood = (a: InventoryItem, b: InventoryItem) =>
+    a.ingredientId && b.ingredientId
+      ? a.ingredientId === b.ingredientId
+      : a.name.trim().toLowerCase() === b.name.trim().toLowerCase();
+  const twin = inventory.find((i) =>
+    i.id !== id && sameFood(i, edited)
+    && i.unit === edited.unit
+    && (i.packSize ?? null) === (edited.packSize ?? null)
+    && i.location === edited.location
+    && i.expiresOn === edited.expiresOn);
+  if (twin) {
+    return {
+      inventory: inventory
+        .filter((i) => i.id !== id)
+        .map((i) => (i.id === twin.id
+          ? { ...i, qty: Math.round((i.qty + edited.qty) * 100) / 100 }
+          : i)),
+      outcome: "merged",
+      mergedIntoId: twin.id,
+    };
+  }
+  return {
+    inventory: inventory.map((i) => (i.id === id ? edited : i)),
+    outcome: "updated",
+  };
+}
+
 export interface PlanSlot {
   day: number; // 0 Mon .. 6 Sun
   meal: MealType;
