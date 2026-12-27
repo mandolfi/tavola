@@ -1,4 +1,4 @@
-import { normalizePerson, type InventoryItem, type Person, type PlanSettings, type PlanSlot } from "./core";
+import { normalizePerson, type FixedMeal, type InventoryItem, type Person, type PlanSettings, type PlanSlot } from "./core";
 
 export interface HouseholdState {
   householdName: string;
@@ -13,6 +13,7 @@ export interface HouseholdState {
   checked: string[];
   packOverrides: Record<string, number>;
   onboarded: boolean;
+  fixedMeals: FixedMeal[];
 }
 
 function isoPlus(days: number): string {
@@ -28,14 +29,14 @@ const allHome: Person["presence"] = {
 /** Generic demo family — no real person's data. */
 export function demoState(): HouseholdState {
   const persons: Person[] = [
-    { id: "p1", name: "Anna (demo)", age: 38, likes: ["tomato", "spaghetti"], dislikes: [], diets: ["lowMeat"], allergies: [], presence: structuredClone(allHome) },
-    { id: "p2", name: "Ben (demo)", age: 40, likes: [], dislikes: ["mushroom"], diets: ["highProtein"], allergies: [], presence: structuredClone(allHome) },
+    { id: "p1", name: "Anna (demo)", age: 38, likes: ["tomato", "spaghetti"], dislikes: [], diets: ["lowMeat"], allergies: [], presence: structuredClone(allHome), breakfast: { preset: "milkBiscuits" } },
+    { id: "p2", name: "Ben (demo)", age: 40, likes: [], dislikes: ["mushroom"], diets: ["highProtein"], allergies: [], presence: structuredClone(allHome), breakfast: { preset: "milkCereals" } },
     {
-      id: "p3", name: "Mia (demo)", age: 9, likes: ["spaghetti"], dislikes: ["spinach"], diets: [], allergies: [],
-      presence: { breakfast: [true, true], lunch: [false, true], dinner: [true, true], snack: [true, true] },
+      id: "p3", name: "Mia (demo)", age: 9, likes: ["spaghetti"], dislikes: ["spinach"], diets: ["kid"], allergies: [],
+      presence: { breakfast: [true, true], lunch: [false, true], dinner: [true, true], snack: [true, true] }, breakfast: { preset: "snackCake" },
     },
     {
-      id: "p4", name: "Leo (demo)", age: 6, likes: [], dislikes: [], diets: [], allergies: [],
+      id: "p4", name: "Leo (demo)", age: 6, likes: [], dislikes: [], diets: ["kid"], allergies: [],
       presence: { breakfast: [true, true], lunch: [false, true], dinner: [true, true], snack: [true, true] },
     },
   ];
@@ -60,6 +61,7 @@ export function demoState(): HouseholdState {
     checked: [],
     packOverrides: {},
     onboarded: true,
+    fixedMeals: [{ id: "fm-demo-sat", day: 5, meal: "dinner", preset: "frozenPizza" }],
   };
 }
 
@@ -79,6 +81,7 @@ export function emptyState(): HouseholdState {
     checked: [],
     packOverrides: {},
     onboarded: false,
+    fixedMeals: [],
   };
 }
 
@@ -95,6 +98,7 @@ export function normalizeState(raw: unknown): HouseholdState {
     ? r.persons.map((p) => {
         const template = { ...base.persons[0] };
         if (!p.presenceDays) delete template.presenceDays;
+        if (!p.breakfast) delete template.breakfast;
         return normalizePerson({ ...template, ...p });
       })
     : base.persons.map(normalizePerson);
@@ -108,5 +112,6 @@ export function normalizeState(raw: unknown): HouseholdState {
     customItems: Array.isArray(r.customItems) ? r.customItems : [],
     checked: Array.isArray(r.checked) ? r.checked : [],
     packOverrides: r.packOverrides ?? {},
+    fixedMeals: Array.isArray(r.fixedMeals) ? r.fixedMeals : [],
   };
 }
