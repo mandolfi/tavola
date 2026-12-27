@@ -4,12 +4,18 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
   ALL_INGREDIENTS, MEALS, alternativesFor, buildShoppingList, compareRetailers,
-  generatePlan, planTotals, servingsFor,
+  expandPresence, generatePlan, normalizePerson, planTotals, presencePattern,
+  presentPersons, servingsFor,
   type Diet, type InventoryItem, type Locale, type MealType, type Objective,
   type Person, type PlanSlot, type RetailerId, type ShoppingItem,
 } from "@/lib/core";
 import { RECIPES, ingredientById } from "@/lib/recipes";
-import { demoState, emptyState, type HouseholdState } from "@/lib/state";
+import { demoState, emptyState, normalizeState, type HouseholdState } from "@/lib/state";
+import {
+  CATALOG, CATALOG_CATEGORIES, EXPIRY_BUCKETS, bucketForDate, catalogById,
+  catalogInCategory, expiryDateFor, searchCatalog,
+  type CatalogCategory, type CatalogEntry, type ExpiryBucket,
+} from "@/lib/catalog";
 import { t, type DictKey } from "@/lib/i18n";
 import { authClient } from "@/lib/auth/client";
 import { SHOP_URLS } from "@/lib/retailers";
@@ -21,12 +27,18 @@ const ALLERGENS: Record<Locale, Record<string, string>> = {
   it: { gluten: "Glutine", milk: "Latte", egg: "Uova", tree_nuts: "Frutta a guscio", peanut: "Arachidi", soy: "Soia", fish: "Pesce", shellfish: "Crostacei", sesame: "Sesamo", mustard: "Senape" },
   de: { gluten: "Gluten", milk: "Milch", egg: "Ei", tree_nuts: "Schalenfrüchte", peanut: "Erdnuss", soy: "Soja", fish: "Fisch", shellfish: "Schalentiere", sesame: "Sesam", mustard: "Senf" },
 };
-const COMMON = ["milk", "egg", "tomato", "spinach", "yogurt_greek", "chicken_breast", "penne", "wholegrain_bread", "banana", "cheese", "gouda", "rice"];
+
 type Tab = "week" | "home" | "family" | "shopping" | "account";
 
 const uid = () => Math.random().toString(36).slice(2, 10);
 const fmtQty = (qty: number, unit: string) =>
-  unit === "pc" ? `${Math.round(qty * 10) / 10} pc` : qty >= 1000 ? `${(qty / 1000).toFixed(2).replace(/\.?0+$/, "")} ${unit === "g" ? "kg" : "l"}` : `${Math.round(qty)} ${unit}`;
+  unit === "pack" ? `${Math.round(qty * 10) / 10} conf.`
+  : unit === "pc" ? `${Math.round(qty * 10) / 10} pc`
+  : qty >= 1000 ? `${(qty / 1000).toFixed(2).replace(/\.?0+$/, "")} ${unit === "g" ? "kg" : "l"}`
+  : `${Math.round(qty)} ${unit}`;
+const itemName = (locale: Locale, item: InventoryItem) =>
+  catalogById.get(item.ingredientId)?.names[locale]
+  ?? ingredientById.get(item.ingredientId)?.names[locale] ?? item.name;
 
 function Stepper({ value, onChange, min = 0, max = 999, step = 1, label }: {
   value: number; onChange: (v: number) => void; min?: number; max?: number; step?: number; label: string;
@@ -59,13 +71,13 @@ export default function TavolaApp({ locale, authConfigured }: { locale: Locale; 
           const res = await fetch("/api/state");
           const data = await res.json();
           if (!cancelled) {
-            if (data.state) { setState({ ...demoState(), ...data.state }); return; }
+            if (data.state) { setState(normalizeState(data.state)); return; }
             setState(emptyState()); return;
           }
         } catch { /* fall through to local */ }
       }
       const saved = localStorage.getItem("tavola-state-v1");
-      if (!cancelled) setState(saved ? { ...demoState(), ...JSON.parse(saved) } : demoState());
+      if (!cancelled) setState(saved ? normalizeState(JSON.parse(saved)) : demoState());
     })();
     return () => { cancelled = true; };
   }, [authConfigured]);
@@ -237,6 +249,7 @@ export default function TavolaApp({ locale, authConfigured }: { locale: Locale; 
                       {recipe && !slot.skipped && (
                         <span className="mt-1 block text-xs text-ink/55">
                           {slot.leftover ? 0 : recipe.minutes} {t(locale, "meal.minutes")} · {recipe.kcal} kcal
+                          {" · "}{t(locale, "week.whoEats", { n: presentPersons(state.persons, slot.day, slot.meal).length })}
                         </span>
                       )}
                     </button>
@@ -323,7 +336,7 @@ function Onboarding({ locale, state, update, authConfigured }: {
               const res = await fetch("/api/invite", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ code }) });
               if (!res.ok) { setError(t(locale, "auth.error")); return; }
               const data = await (await fetch("/api/state")).json();
-              if (data.state) { update(() => ({ ...demoState(), ...data.state, role: "member" })); return; }
+              if (data.state) { update(() => ({ ...normalizeState(data.state), role: "member" })); return; }
             }
             update((s) => ({ ...s, onboarded: true, role: "member", inviteCode: code.toUpperCase(), householdName: s.householdName || "Tavola" }));
           }}>{t(locale, "onboard.join")}</button>
@@ -415,27 +428,50 @@ function MealDetail({ locale, slot, state, onClose, patchSlot }: {
 function HomeTab({ locale, state, update }: {
   locale: Locale; state: HouseholdState; update: (fn: (s: HouseholdState) => HouseholdState) => void;
 }) {
+  const [category, setCategory] = useState<CatalogCategory | null>(null);
   const [query, setQuery] = useState("");
-  const [selectedId, setSelectedId] = useState("milk");
+  const [entry, setEntry] = useState<CatalogEntry | null>(null);
+  const [customName, setCustomName] = useState<string | null>(null);
   const [qty, setQty] = useState(1);
+  const [unitChoice, setUnitChoice] = useState<"base" | "big" | "pack">("base");
   const [location, setLocation] = useState<InventoryItem["location"]>("fridge");
-  const [expiryDays, setExpiryDays] = useState(2);
-  const def = ingredientById.get(selectedId);
-  const matches = ALL_INGREDIENTS.filter((i) =>
-    Object.values(i.names).some((n) => n.toLowerCase().includes(query.toLowerCase()))).slice(0, 8);
+  const [bucket, setBucket] = useState<ExpiryBucket>("nextWeek");
+  const [addedId, setAddedId] = useState<string | null>(null);
 
-  const add = (ingredientId: string, amount?: number) => {
-    const d = ingredientById.get(ingredientId);
-    if (!d) return;
-    const expires = new Date(); expires.setDate(expires.getDate() + expiryDays);
-    update((s) => ({
-      ...s,
-      inventory: [...s.inventory, {
-        id: uid(), ingredientId, name: d.names[locale],
-        qty: amount ?? (d.unit === "pc" ? qty : qty * (d.unit === "g" ? 100 : 100)),
-        unit: d.unit, location, expiresOn: expires.toISOString().slice(0, 10),
-      }],
-    }));
+  const results = query.trim() ? searchCatalog(query) : category ? catalogInCategory(category) : [];
+
+  const pick = (e: CatalogEntry) => {
+    setEntry(e); setCustomName(null);
+    setQty(e.defaultQty); setUnitChoice("base"); setLocation(e.location);
+    setBucket(e.location === "pantry" ? "longLife" : e.location === "freezer" ? "afterNextWeek" : "thisWeek");
+    setAddedId(null);
+  };
+  const pickCustom = (name: string) => {
+    setEntry(null); setCustomName(name);
+    setQty(1); setUnitChoice("pack"); setLocation("pantry"); setBucket("nextWeek");
+  };
+
+  const unitLabel = (e: CatalogEntry | null) =>
+    unitChoice === "pack" ? t(locale, "home.packsUnit")
+    : unitChoice === "big" ? (e?.unit === "ml" ? "l" : "kg")
+    : e?.unit ?? "pc";
+
+  const add = () => {
+    const baseUnit = entry?.unit ?? "pc";
+    const item: InventoryItem = {
+      id: uid(),
+      ingredientId: entry?.id ?? "",
+      name: entry ? entry.names[locale] : (customName ?? ""),
+      qty,
+      unit: unitChoice === "pack" ? "pack" : baseUnit,
+      packSize: unitChoice === "pack" ? (entry?.packSize ?? 1) : undefined,
+      location,
+      expiresOn: expiryDateFor(bucket),
+      expiryBucket: bucket,
+    };
+    if (unitChoice === "big") item.qty = qty * 1000;
+    update((s) => ({ ...s, inventory: [...s.inventory, item] }));
+    setAddedId(entry?.id ?? customName);
   };
 
   const daysLeft = (iso: string) =>
@@ -445,90 +481,141 @@ function HomeTab({ locale, state, update }: {
     <section className="mt-5">
       <div className="card p-5">
         <h1 className="font-display text-2xl text-deepgreen">{t(locale, "home.title")}</h1>
-        <p className="text-ink/70">{t(locale, "home.sub")}</p>
-        <h2 className="mt-4 text-sm font-bold uppercase text-olive">{t(locale, "home.common")}</h2>
-        <div className="mt-2 flex flex-wrap gap-2">
-          {COMMON.filter((id) => ingredientById.has(id)).map((id) => (
-            <button key={id} className="chip" onClick={() => { setSelectedId(id); add(id, ingredientById.get(id)!.packSize); }}>
-              + {ingredientById.get(id)!.names[locale]}
+        <p className="text-ink/70">{t(locale, "home.pickCategory")}</p>
+
+        <div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4">
+          {CATALOG_CATEGORIES.map((c) => (
+            <button key={c.id} aria-pressed={category === c.id && !query}
+              onClick={() => { setCategory(c.id); setQuery(""); }}
+              className={`flex min-h-14 items-center gap-2 rounded-2xl px-3 py-2 text-left ring-1 transition ${
+                category === c.id && !query ? "bg-deepgreen text-cream ring-deepgreen" : "bg-parchment/70 ring-sand hover:bg-parchment"}`}>
+              <span className="text-xl" aria-hidden>{c.icon}</span>
+              <span>
+                <span className="block text-sm font-bold leading-tight">{t(locale, `cat.${c.id}` as DictKey)}</span>
+                <span className={`block text-xs ${category === c.id && !query ? "text-cream/75" : "text-ink/55"}`}>
+                  {t(locale, "home.items", { n: catalogInCategory(c.id).length })}
+                </span>
+              </span>
             </button>
           ))}
         </div>
-        <div className="mt-5 grid gap-3 sm:grid-cols-2">
-          <div>
-            <label className="label" htmlFor="inv-search">{t(locale, "home.search")}</label>
-            <input id="inv-search" className="input" value={query} onChange={(e) => setQuery(e.target.value)} />
-            {query && (
-              <div className="mt-2 flex flex-wrap gap-2">
-                {matches.map((m) => (
-                  <button key={m.id} className={`chip ${selectedId === m.id ? "chip-on" : ""}`}
-                    onClick={() => setSelectedId(m.id)}>{m.names[locale]}</button>
-                ))}
-              </div>
+
+        <div className="mt-4">
+          <input className="input" placeholder={t(locale, "home.search")} value={query}
+            aria-label={t(locale, "home.search")}
+            onChange={(e) => setQuery(e.target.value)} />
+        </div>
+
+        {(category || query.trim()) && (
+          <div className="mt-3 flex flex-wrap gap-2">
+            {results.map((e) => (
+              <button key={e.id} aria-pressed={entry?.id === e.id}
+                className={`chip min-h-11 !px-3.5 !py-2 ${entry?.id === e.id ? "chip-on" : ""} ${addedId === e.id ? "!border-olive" : ""}`}
+                onClick={() => pick(e)}>
+                {addedId === e.id ? "✓ " : ""}{e.names[locale]}
+              </button>
+            ))}
+            {query.trim() && results.length === 0 && (
+              <span className="flex flex-wrap items-center gap-2 text-sm text-ink/65">
+                {t(locale, "home.noResults")}
+                <button className="chip min-h-11 !px-3.5 !py-2" onClick={() => pickCustom(query.trim())}>
+                  + {t(locale, "home.addAnyway", { q: query.trim() })}
+                </button>
+              </span>
             )}
           </div>
-          <div>
-            <span className="label">{t(locale, "home.qty")} {def ? `(${def.unit === "pc" ? "pc" : `×100${def.unit}`})` : ""}</span>
-            <Stepper label={t(locale, "home.qty")} value={qty} min={1} max={50} onChange={setQty} />
+        )}
+
+        {(entry || customName) && (
+          <div className="mt-5 rounded-3xl bg-parchment/80 p-4 ring-1 ring-sand">
+            <h2 className="font-display text-xl text-deepgreen">
+              {entry ? entry.names[locale] : customName}
+            </h2>
+            <div className="mt-3 flex flex-wrap items-center gap-3">
+              <span className="text-sm font-semibold">{t(locale, "home.qty")}</span>
+              <Stepper label={t(locale, "home.qty")} value={qty} min={0.5} max={10000}
+                step={unitChoice === "base" && entry && entry.unit !== "pc" ? 50 : 1}
+                onChange={setQty} />
+              <span className="flex flex-wrap gap-1.5" role="group" aria-label={t(locale, "home.unit")}>
+                {((entry && entry.unit !== "pc"
+                  ? [["base", entry.unit], ["big", entry.unit === "ml" ? "l" : "kg"], ["pack", t(locale, "home.packsUnit")]]
+                  : [["base", "pc"], ["pack", t(locale, "home.packsUnit")]]) as [typeof unitChoice, string][]).map(([u, label]) => (
+                  <button key={u} aria-pressed={unitChoice === u}
+                    className={`chip min-h-11 !px-3.5 ${unitChoice === u ? "chip-on" : ""}`}
+                    onClick={() => {
+                      setUnitChoice(u);
+                      if (u === "pack") setQty(1);
+                      else if (u === "big") setQty(1);
+                      else setQty(entry?.defaultQty ?? 1);
+                    }}>
+                    {label}
+                  </button>
+                ))}
+              </span>
+              <span className="text-sm text-ink/55">{qty} {unitLabel(entry)}</span>
+            </div>
+
+            <div className="mt-4">
+              <span className="text-sm font-semibold">{t(locale, "home.whenExpires")}</span>
+              <div className="mt-2 grid grid-cols-2 gap-2">
+                {EXPIRY_BUCKETS.map((b) => (
+                  <button key={b.id} aria-pressed={bucket === b.id}
+                    className={`chip min-h-11 justify-center !px-2 !py-2 text-center !text-[13px] leading-tight ${bucket === b.id ? "chip-on" : ""}`}
+                    onClick={() => setBucket(b.id)}>
+                    {t(locale, `home.exp.${b.id}` as DictKey)}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="mt-4 flex flex-wrap items-center gap-2">
+              <span className="text-sm font-semibold">{t(locale, "home.where")}:</span>
+              {(["fridge", "freezer", "pantry"] as const).map((loc) => (
+                <button key={loc} aria-pressed={location === loc}
+                  className={`chip min-h-11 !px-3.5 ${location === loc ? "chip-on" : ""}`}
+                  onClick={() => setLocation(loc)}>
+                  {t(locale, `home.${loc}` as DictKey)}
+                </button>
+              ))}
+              <button className="btn-primary ml-auto !px-6 !py-2.5" onClick={add}>
+                {addedId && addedId === (entry?.id ?? customName) ? t(locale, "home.added") : t(locale, "home.add")}
+              </button>
+            </div>
           </div>
-        </div>
-        <div className="mt-4 flex flex-wrap gap-2" role="group" aria-label="Location">
-          {(["fridge", "freezer", "pantry"] as const).map((loc) => (
-            <button key={loc} aria-pressed={location === loc}
-              className={`chip ${location === loc ? "chip-on" : ""}`} onClick={() => setLocation(loc)}>
-              {t(locale, `home.${loc}` as DictKey)}
-            </button>
-          ))}
-        </div>
-        <div className="mt-3 flex flex-wrap items-center gap-2">
-          <span className="text-sm font-semibold">{t(locale, "home.expires")}:</span>
-          {[{ d: 0, k: "home.today" }, { d: 2, k: "home.plus2" }, { d: 7, k: "home.plusWeek" }, { d: 30, k: "home.plusMonth" }].map((x) => (
-            <button key={x.d} aria-pressed={expiryDays === x.d}
-              className={`chip ${expiryDays === x.d ? "chip-on" : ""}`} onClick={() => setExpiryDays(x.d)}>
-              {t(locale, x.k as DictKey)}
-            </button>
-          ))}
-          <input type="date" aria-label={t(locale, "home.expires")} className="input !w-auto"
-            onChange={(e) => {
-              const d = Math.round((new Date(e.target.value).getTime() - Date.now()) / 86400000);
-              if (!Number.isNaN(d)) setExpiryDays(Math.max(0, d));
-            }} />
-          <button className="btn-primary !px-5 !py-2" onClick={() => add(selectedId)}>{t(locale, "home.add")}</button>
-        </div>
+        )}
       </div>
 
+      <h2 className="mt-6 font-display text-xl text-deepgreen">
+        {t(locale, "home.inStock", { n: state.inventory.length })}
+      </h2>
       {(["fridge", "freezer", "pantry"] as const).map((loc) => {
         const items = state.inventory.filter((i) => i.location === loc)
           .sort((a, b) => a.expiresOn.localeCompare(b.expiresOn));
+        if (!items.length) return null;
         return (
-          <div key={loc} className="card mt-4 p-5">
-            <h2 className="font-display text-xl text-deepgreen">{t(locale, `home.${loc}` as DictKey)}</h2>
-            {items.length === 0 && <p className="mt-2 text-ink/55">{t(locale, "home.empty")}</p>}
-            <ul className="mt-3 divide-y divide-sand/70">
+          <div key={loc} className="card mt-3 p-5">
+            <h3 className="font-display text-lg text-deepgreen">{t(locale, `home.${loc}` as DictKey)}</h3>
+            <ul className="mt-2 divide-y divide-sand/70">
               {items.map((item) => {
                 const d = daysLeft(item.expiresOn);
+                const b = item.expiryBucket ?? bucketForDate(item.expiresOn);
                 return (
                   <li key={item.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
-                    <span>
-                      <span className="font-semibold">{ingredientById.get(item.ingredientId)?.names[locale] ?? item.name}</span>
-                      <span className="ml-2 text-sm text-ink/60">{fmtQty(item.qty, item.unit)}</span>
+                    <span className="min-w-0">
+                      <span className="font-semibold">{itemName(locale, item)}</span>
+                      <span className="ml-2 text-sm text-ink/60">
+                        {item.unit === "pack" ? `${item.qty} ${t(locale, "home.packsUnit")}` : fmtQty(item.qty, item.unit)}
+                      </span>
                       {d < 0 && <span className="ml-2 rounded-full bg-red-100 px-2 py-0.5 text-xs font-bold text-red-800">{t(locale, "home.expired")}</span>}
-                      {d >= 0 && d <= 2 && <span className="ml-2 rounded-full bg-amber-100 px-2 py-0.5 text-xs font-bold text-amber-900">{t(locale, "home.useFirst")}</span>}
+                      {d >= 0 && d <= 4 && <span className="ml-2 rounded-full bg-amber-100 px-2 py-0.5 text-xs font-bold text-amber-900">{t(locale, "home.useFirst")}</span>}
                       <span className="block text-xs text-ink/55">
-                        {t(locale, "home.expires")}: {item.expiresOn} ({d < 0 ? t(locale, "home.expired") : t(locale, "home.inDays", { n: d })})
+                        {t(locale, `home.exp.${b}` as DictKey)} · {item.expiresOn}
                       </span>
                     </span>
-                    <span className="flex items-center gap-2">
-                      <Stepper label={t(locale, "home.qty")} value={item.unit === "pc" ? item.qty : item.qty / 100}
-                        min={0} max={100} onChange={(v) => update((s) => ({
-                          ...s, inventory: s.inventory.map((x) => x.id === item.id
-                            ? { ...x, qty: item.unit === "pc" ? v : v * 100 } : x),
-                        }))} />
-                      <button className="chip" aria-label={`${t(locale, "home.remove")} ${item.name}`}
-                        onClick={() => update((s) => ({ ...s, inventory: s.inventory.filter((x) => x.id !== item.id) }))}>
-                        {t(locale, "home.remove")}
-                      </button>
-                    </span>
+                    <button className="chip min-h-11 !px-3.5" aria-label={`${t(locale, "home.remove")} ${itemName(locale, item)}`}
+                      onClick={() => update((s) => ({ ...s, inventory: s.inventory.filter((x) => x.id !== item.id) }))}>
+                      {t(locale, "home.remove")}
+                    </button>
                   </li>
                 );
               })}
@@ -536,6 +623,9 @@ function HomeTab({ locale, state, update }: {
           </div>
         );
       })}
+      {state.inventory.length === 0 && (
+        <p className="card mt-3 p-5 text-ink/55">{t(locale, "home.empty")}</p>
+      )}
     </section>
   );
 }
@@ -551,10 +641,10 @@ function FamilyTab({ locale, state, update }: {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="font-display text-3xl text-deepgreen">{t(locale, "family.title")}</h1>
         <button className="btn-ghost" onClick={() => update((s) => ({
-          ...s, persons: [...s.persons, {
+          ...s, persons: [...s.persons, normalizePerson({
             id: uid(), name: "", age: 30, likes: [], dislikes: [], diets: [], allergies: [],
             presence: { breakfast: [true, true], lunch: [true, true], dinner: [true, true], snack: [false, true] },
-          }],
+          })],
         }))}>{t(locale, "family.addPerson")}</button>
       </div>
 
@@ -625,36 +715,89 @@ function FamilyTab({ locale, state, update }: {
             </div>
 
             <h3 className="mt-4 text-sm font-bold text-deepgreen">{t(locale, "family.presence")}</h3>
-            <div className="mt-2 overflow-x-auto">
-              <table className="w-full text-sm">
-                <thead><tr className="text-left text-ink/55">
-                  <th className="py-1" /><th>{t(locale, "family.weekday")}</th><th>{t(locale, "family.weekend")}</th>
-                </tr></thead>
-                <tbody>
-                  {MEALS.map((meal) => (
-                    <tr key={meal} className="border-t border-sand/60">
-                      <td className="py-1.5 font-semibold">{t(locale, `meal.${meal}` as DictKey)}</td>
-                      {[0, 1].map((idx) => (
-                        <td key={idx}>
-                          <input type="checkbox" className="h-5 w-5 accent-[#C0562F]"
-                            aria-label={`${person.name} ${t(locale, `meal.${meal}` as DictKey)} ${idx === 0 ? t(locale, "family.weekday") : t(locale, "family.weekend")}`}
-                            checked={person.presence[meal][idx]}
-                            onChange={(e) => {
-                              const presence = structuredClone(person.presence);
-                              presence[meal][idx] = e.target.checked;
-                              patchPerson(person.id, { presence });
-                            }} />
-                        </td>
-                      ))}
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+            <p className="text-xs text-ink/55">{t(locale, "family.presenceSub")}</p>
+            <PresenceGrid locale={locale} person={person}
+              onChange={(presenceDays) => patchPerson(person.id, { presenceDays })}
+              onCopyToAll={() => update((s) => ({
+                ...s, slots: [], accepted: false,
+                persons: s.persons.map((p) => ({ ...p, presenceDays: expandPresence(person) })),
+              }))} />
           </div>
         ))}
       </div>
     </section>
+  );
+}
+
+function PresenceGrid({ locale, person, onChange, onCopyToAll }: {
+  locale: Locale; person: Person;
+  onChange: (days: Record<MealType, boolean[]>) => void; onCopyToAll: () => void;
+}) {
+  const days = expandPresence(person);
+  const short = t(locale, "family.dayShort").split(",");
+  const toggle = (meal: MealType, day: number) => {
+    const next = structuredClone(days);
+    next[meal][day] = !next[meal][day];
+    onChange(next);
+  };
+  return (
+    <div className="mt-2">
+      <div className="flex flex-wrap gap-1.5">
+        {([["all", "family.allDays"], ["weekdays", "family.weekdaysOnly"],
+           ["weekend", "family.weekendOnly"], ["none", "family.noDays"]] as const).map(([pattern, label]) => (
+          <button key={pattern} className="chip min-h-10 !px-3"
+            onClick={() => onChange(presencePattern(person, pattern))}>
+            {t(locale, label)}
+          </button>
+        ))}
+        <button className="chip min-h-10 !px-3" onClick={onCopyToAll}>
+          {t(locale, "family.copyToAll")}
+        </button>
+      </div>
+      <div className="mt-3 grid grid-cols-[3.2rem_repeat(7,1fr)] items-center gap-1" role="group"
+        aria-label={`${person.name} ${t(locale, "family.presence")}`}>
+        <span />
+        {short.map((d, i) => (
+          <span key={i} className={`text-center text-xs font-bold ${i >= 5 ? "text-terracotta" : "text-ink/55"}`}>{d}</span>
+        ))}
+        {(["lunch", "dinner"] as MealType[]).map((meal) => (
+          <>
+            <span key={`${meal}-label`} className="text-xs font-bold text-deepgreen">
+              {t(locale, `meal.${meal}` as DictKey)}
+            </span>
+            {days[meal].map((on, day) => (
+              <button key={`${meal}-${day}`} aria-pressed={on}
+                aria-label={`${person.name} ${t(locale, `day.${day}` as DictKey)} ${t(locale, `meal.${meal}` as DictKey)} ${t(locale, "family.atHome")}`}
+                onClick={() => toggle(meal, day)}
+                className={`flex min-h-11 items-center justify-center rounded-xl text-base font-bold ring-1 transition ${
+                  on ? "bg-olive text-white ring-olive" : "bg-white/70 text-ink/30 ring-sand"}`}>
+                {on ? "✓" : "—"}
+              </button>
+            ))}
+          </>
+        ))}
+      </div>
+      <div className="mt-3 flex flex-wrap gap-x-4 gap-y-1">
+        {(["breakfast", "snack"] as MealType[]).map((meal) => (
+          <span key={meal} className="flex items-center gap-2 text-xs font-semibold text-ink/65">
+            {t(locale, `meal.${meal}` as DictKey)}
+            {([0, 5] as const).map((day) => (
+              <button key={day} aria-pressed={days[meal][day]}
+                aria-label={`${person.name} ${t(locale, `meal.${meal}` as DictKey)} ${day === 0 ? t(locale, "family.weekday") : t(locale, "family.weekend")}`}
+                onClick={() => {
+                  const next = structuredClone(days);
+                  const value = !next[meal][day];
+                  for (let d = day === 0 ? 0 : 5; d < (day === 0 ? 5 : 7); d++) next[meal][d] = value;
+                  onChange(next);
+                }}
+                className={`chip min-h-9 !px-2.5 !text-xs ${days[meal][day] ? "chip-on" : ""}`}>
+                {day === 0 ? t(locale, "family.weekday") : t(locale, "family.weekend")}
+              </button>
+            ))}
+          </span>
+        ))}
+      </div>
+    </div>
   );
 }
 
