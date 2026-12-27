@@ -63,3 +63,33 @@ export function dayHasFixed(slots: PlanSlot[], day: number): boolean {
 export function moveTargetDays(current: number): number[] {
   return [0, 1, 2, 3, 4, 5, 6].filter((d) => d !== current);
 }
+
+/* CR36 — drag flicker guards. dragover/dragenter fire constantly and
+ * dragleave fires crossing every child element inside a cell; feeding
+ * those straight into setState toggled highlight+banner dozens of
+ * times per drag. Target state may change ONLY on a real cell change,
+ * and leaving a cell clears it only when the cursor leaves the grid. */
+export interface DragTarget { day: number; meal: MealType }
+
+export function sameDragTarget(
+  a: DragTarget | null, b: DragTarget | null,
+): boolean {
+  return a === b || (a !== null && b !== null && a.day === b.day && a.meal === b.meal);
+}
+
+/** Returns `prev` itself when the target cell did not change, so React
+ *  bails out of the render entirely. */
+export function nextDragTarget(
+  prev: DragTarget | null, next: DragTarget | null,
+): DragTarget | null {
+  return sameDragTarget(prev, next) ? prev : next;
+}
+
+/** dragleave must not clear the target while crossing children of the
+ *  cell or moving into a neighbouring cell (its dragenter takes over);
+ *  only leaving the grid altogether clears the highlight. */
+export function shouldClearDragTarget(
+  relatedInsideCell: boolean, relatedInsideGrid: boolean,
+): boolean {
+  return !relatedInsideCell && !relatedInsideGrid;
+}
