@@ -1,10 +1,11 @@
-/** Addresses of the previous version (bookmarks, home-screen icons). */
+/** @type {import('next').NextConfig} */
 const nextConfig = {
-  async redirects() {
-    return [
-      { source: "/:lang(en|it|de)/app", destination: "/app", permanent: false },
-      { source: "/:lang(en|it|de)/:rest*", destination: "/", permanent: false },
-    ];
+  // Serve Unsplash images directly from their CDN (already sized via URL
+  // params). Avoids the optimizer, which also fails on networks where the
+  // image host resolves to a private/proxy IP.
+  images: {
+    unoptimized: true,
+    remotePatterns: [{ protocol: "https", hostname: "images.unsplash.com" }],
   },
 };
 export default nextConfig;

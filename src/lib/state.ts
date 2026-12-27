@@ -1,62 +1,164 @@
-import { addDays, nextSaturday } from "./dates";
-import { NEW_DISHES, STARTER_DISHES } from "./dishes";
-import { ingredientById, STAPLES } from "./ingredients";
-import { makePlan } from "./planner";
-import { needs, shoppingList } from "./shopping";
-import type { Person, State } from "./types";
+import { enforceFixedMeals, normalizePerson, repairLeftovers, objectiveAvailable, type FixedMeal, type InventoryItem, type Person, type PlanSettings, type PlanSlot } from "./core";
+import type { Recipe } from "./recipes";
+import {
+  emptyCustomRecipe, normalizeCustomRecipes, type CustomRecipe,
+} from "./custom-recipes";
+import { normalizePurchases, type Purchases } from "./grocery";
 
-export const person = (id: string, name: string, portion = 1): Person =>
-  ({ id, name, portion, dislikes: [], allergies: [], home: Array(7).fill(true), breakfast: [] });
+export interface HouseholdState {
+  householdName: string;
+  inviteCode: string;
+  role: "owner" | "member";
+  persons: Person[];
+  inventory: InventoryItem[];
+  settings: PlanSettings;
+  slots: PlanSlot[];
+  accepted: boolean;
+  customItems: { id: string; name: string; qty: number }[];
+  checked: string[];
+  packOverrides: Record<string, number>;
+  onboarded: boolean;
+  fixedMeals: FixedMeal[];
+  /** Cached TheMealDB recipes used by the plan (survives API outages). */
+  externalRecipes?: Recipe[];
+  /** CR26: the household's own recipe book (import/manual), private. */
+  customRecipes: CustomRecipe[];
+  /** CR32 grocery assistant: per-item picnic/bought records by key. */
+  purchases: Purchases;
+}
 
-export function initialState(): State {
+function isoPlus(days: number): string {
+  const d = new Date();
+  d.setDate(d.getDate() + days);
+  return d.toISOString().slice(0, 10);
+}
+
+const allHome: Person["presence"] = {
+  breakfast: [true, true], lunch: [true, true], dinner: [true, true], snack: [false, true],
+};
+
+/** Generic demo family — no real person's data. Profiles differ on
+ *  purpose (low-meat / standard / kids) so per-group variants show. */
+export function demoState(): HouseholdState {
+  const persons: Person[] = [
+    { id: "p1", name: "Anna (demo)", age: 38, likes: ["tomato", "spaghetti"], dislikes: [], diets: ["lowMeat"], allergies: [], presence: structuredClone(allHome), breakfast: { preset: "milkBiscuits" } },
+    { id: "p2", name: "Ben (demo)", age: 40, likes: [], dislikes: ["mushroom"], diets: [], allergies: [], presence: structuredClone(allHome), breakfast: { preset: "milkCereals" } },
+    {
+      id: "p3", name: "Mia (demo)", age: 9, likes: ["spaghetti"], dislikes: ["spinach"], diets: ["kid"], allergies: [],
+      presence: { breakfast: [true, true], lunch: [false, true], dinner: [true, true], snack: [true, true] }, breakfast: { preset: "snackCake" },
+    },
+    {
+      id: "p4", name: "Leo (demo)", age: 6, likes: [], dislikes: [], diets: ["kid"], allergies: [],
+      presence: { breakfast: [true, true], lunch: [false, true], dinner: [true, true], snack: [true, true] },
+    },
+  ];
+  const inventory: InventoryItem[] = [
+    { id: "i1", ingredientId: "chicken_breast", name: "Chicken breast", qty: 400, unit: "g", location: "fridge", expiresOn: isoPlus(1) },
+    { id: "i2", ingredientId: "spinach", name: "Spinach", qty: 200, unit: "g", location: "fridge", expiresOn: isoPlus(2) },
+    { id: "i3", ingredientId: "yogurt_greek", name: "Yogurt", qty: 500, unit: "g", location: "fridge", expiresOn: isoPlus(3) },
+    { id: "i4", ingredientId: "spaghetti", name: "Spaghetti", qty: 500, unit: "g", location: "pantry", expiresOn: isoPlus(90) },
+    { id: "i5", ingredientId: "canned_tomato", name: "Canned tomatoes", qty: 400, unit: "g", location: "pantry", expiresOn: isoPlus(60) },
+    { id: "i6", ingredientId: "frozen_peas", name: "Frozen peas", qty: 300, unit: "g", location: "freezer", expiresOn: isoPlus(45) },
+  ];
   return {
-    v: 1,
-    // no built-in family: people are added in the app and live in the database
-    people: [],
-    pantry: [],
-    dishes: structuredClone([...STARTER_DISHES, ...NEW_DISHES]),
-    rules: { fishMin: 1, fishMax: 2, legumeMin: 2, meatMax: 2, pastaMax: 3, burgerMax: 1, toastMax: 1, maxMinutes: 30, vegAlways: true, leftoverMin: 1 },
-    fixed: {}, plan: null, current: null, history: [], channel: {}, done: {}, extras: [],
+    householdName: "Demo household",
+    inviteCode: "DEMO-" + Math.random().toString(36).slice(2, 8).toUpperCase(),
+    role: "owner",
+    persons: persons.map(normalizePerson),
+    inventory,
+    settings: { objective: "zeroWaste", recipeSource: "both", budget: null, maxWeekdayMinutes: 40, vegetarianDays: 1, includeSnack: false, seed: 7 },
+    slots: [],
+    accepted: false,
+    customItems: [],
+    checked: [],
+    packOverrides: {},
+    onboarded: true,
+    fixedMeals: [{ id: "fm-demo-sat", day: 5, meal: "dinner", preset: "frozenPizza" }],
+    // Generic demo book entries (invented, no real household data).
+    purchases: {},
+    customRecipes: [
+      { ...emptyCustomRecipe("demo-custom-1"), source: "manual" as const,
+        name: "Demo tomato pasta", carbs: true, vegetable: true,
+        temperature: "WARM" as const, kids: "Both",
+        ingredientsText: "Spaghetti 320 g, Pomodori 400 g, Aglio 1 spicchio, Olio 2 cucchiai",
+        servings: 4, quick: true, prepTime: 20, calories: 520 },
+      { ...emptyCustomRecipe("demo-custom-2"), source: "manual" as const,
+        name: "Demo chicken tray", meat: true, vegetable: true,
+        temperature: "WARM" as const, frequencyNum: 1, frequencyTime: "m" as const,
+        ingredientsText: "Pollo 600 g, Patate 800 g, Carote 300 g",
+        servings: 4, prepTime: 45 },
+      { ...emptyCustomRecipe("demo-custom-3"), source: "manual" as const,
+        name: "Demo mystery bake", other: true, ingredientsText: "" },
+    ],
   };
 }
 
-export const isState = (x: unknown): x is State => {
-  const s = x as State;
-  return Boolean(s && s.v === 1 && Array.isArray(s.people) && Array.isArray(s.pantry) && Array.isArray(s.dishes));
-};
-
-/** "Fai il menu": plan the week from next Saturday. */
-export function newMenu(state: State, today: string, seed: number): State {
-  const start = nextSaturday(today);
-  const old = state.plan && state.plan.start !== start ? state.plan : null;
-  const history = old?.approved
-    ? [...state.history, { start: old.start, dishIds: old.meals.flatMap((m) => m.parts.map((p) => p.dishId)) }].slice(-4)
-    : state.history;
-  const next = { ...state, history, current: old?.approved ? old : state.current };
-  return { ...next, plan: makePlan(next, start, seed), done: old ? {} : state.done };
+export function emptyState(): HouseholdState {
+  return {
+    householdName: "",
+    inviteCode: "",
+    role: "owner",
+    persons: [normalizePerson(
+      { id: "p1", name: "", age: 35, likes: [], dislikes: [], diets: [], allergies: [], presence: structuredClone(allHome) },
+    )],
+    inventory: [],
+    settings: { objective: "balanced", recipeSource: "both", budget: null, maxWeekdayMinutes: 40, vegetarianDays: 1, includeSnack: false, seed: 1 },
+    slots: [],
+    accepted: false,
+    customItems: [],
+    checked: [],
+    packOverrides: {},
+    onboarded: false,
+    fixedMeals: [],
+    customRecipes: [],
+    purchases: {},
+  };
 }
 
 /**
- * From Thursday of an approved week, estimate what is left: add what was
- * ticked as bought, remove what the week eats. The user corrects the rest.
+ * Soft migration of any saved state (localStorage / household_state JSONB):
+ * fills missing fields from demo defaults, expands legacy weekday/weekend
+ * presence into the 7-day grid, and keeps old inventory items untouched.
  */
-export function rollover(state: State, today: string): State {
-  const plan = state.plan;
-  if (!plan?.approved || plan.rolled || today < addDays(plan.start, 5)) return state;
-  let pantry = state.pantry.map((i) => ({ ...i }));
-  for (const line of shoppingList(state, plan).lines) {
-    if (!state.done[line.id]) continue;
-    pantry.push({ id: `${plan.start}-${line.id}`, ingredient: line.id, name: line.ingredient.names.it, qty: line.packs * line.ingredient.pack });
+export function normalizeState(raw: unknown): HouseholdState {
+  const base = demoState();
+  if (!raw || typeof raw !== "object") return base;
+  const r = raw as Partial<HouseholdState>;
+  const persons = Array.isArray(r.persons) && r.persons.length
+    ? r.persons.map((p) => {
+        const template = { ...base.persons[0] };
+        if (!p.presenceDays) delete template.presenceDays;
+        if (!p.breakfast) delete template.breakfast;
+        return normalizePerson({ ...template, ...p });
+      })
+    : base.persons.map(normalizePerson);
+  const fixedMeals = Array.isArray(r.fixedMeals) ? r.fixedMeals : [];
+  const rawSlots = Array.isArray(r.slots) ? r.slots : [];
+  const settings = { ...base.settings, ...(r.settings ?? {}) };
+  // CR24: objectives without sourced data fall back honestly.
+  if (!objectiveAvailable(settings.objective, {
+    quick: (r.customRecipes ?? []).some((x) => x.prepTime != null),
+    lowCal: (r.customRecipes ?? []).some((x) => x.calories != null),
+  })) settings.objective = "balanced";
+  if (!["mine", "database", "both"].includes(settings.recipeSource ?? "")) {
+    settings.recipeSource = "both";
   }
-  for (const [id, need] of needs(state, plan)) {
-    if (STAPLES.has(id) || !ingredientById.has(id)) continue;
-    let left = need;
-    for (const item of pantry.filter((i) => i.ingredient === id).sort((a, b) => (a.useBy ?? "9").localeCompare(b.useBy ?? "9"))) {
-      const take = Math.min(left, item.qty);
-      item.qty = Math.round((item.qty - take) * 10) / 10;
-      left -= take;
-    }
-  }
-  pantry = pantry.filter((i) => i.qty > 0);
-  return { ...state, pantry, plan: { ...plan, rolled: true }, done: {}, extras: [] };
+  settings.budget = null;
+  return {
+    ...base,
+    ...r,
+    persons,
+    inventory: Array.isArray(r.inventory) ? r.inventory : base.inventory,
+    settings,
+    // CR18: a saved plan that violates a fixed meal is repaired on load.
+    // CR38: orphan leftovers in saved plans are repaired on load.
+    slots: repairLeftovers(enforceFixedMeals(rawSlots, fixedMeals).slots, persons).slots,
+    customItems: Array.isArray(r.customItems) ? r.customItems : [],
+    checked: Array.isArray(r.checked) ? r.checked : [],
+    packOverrides: r.packOverrides ?? {},
+    fixedMeals,
+    externalRecipes: Array.isArray(r.externalRecipes) ? r.externalRecipes : [],
+    customRecipes: normalizeCustomRecipes(r.customRecipes),
+    purchases: normalizePurchases(r.purchases, Array.isArray(r.checked) ? r.checked : []),
+  };
 }

@@ -1,69 +1,159 @@
 import { NextResponse } from "next/server";
+import { getSessionUser } from "@/lib/auth/server";
+import { sql } from "@/lib/db";
+import { householdForUser } from "@/lib/server-household";
 import {
   addPicnicCart, createPicnicClient, decryptToken, encryptToken,
   isBlockedError, picnicEncryptionConfigured, previewPicnicCart,
+  type PicnicCartItemInput,
 } from "@/lib/picnic";
-import { householdOf } from "@/lib/household";
-import { currentUser, database } from "@/lib/server";
 
-export const dynamic = "force-dynamic";
-export const maxDuration = 300;
+/**
+ * Picnic account connection + real cart filling (CR20-21).
+ * Password: received over HTTPS, used once for login, never stored/logged.
+ * Only the Picnic auth token is persisted, AES-256-GCM encrypted.
+ * Without session/DB/encryption key the feature reports disabled.
+ */
 
-const qty = (n: unknown) => Math.max(1, Math.min(20, Math.round(Number(n) || 1)));
-const no = (error: string, status: number) => NextResponse.json({ error }, { status });
+async function ensureTable() {
+  if (!sql) return;
+  await sql`
+    create table if not exists picnic_connections (
+      household_id uuid primary key references households(id) on delete cascade,
+      encrypted_token text not null,
+      country_code text not null default 'DE',
+      connected_by text not null,
+      updated_at timestamptz not null default now()
+    )`;
+  await sql`alter table picnic_connections enable row level security`;
+  await sql`revoke all on table picnic_connections from public`;
+}
 
-/** The password is used once to log in and never stored; only the token, encrypted. */
-export async function POST(request: Request) {
-  const user = await currentUser();
-  if (!picnicEncryptionConfigured() || !user) return no("picnic_unavailable", 501);
-  const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
-  const sql = await database();
-  const household = await householdOf(sql, user.id);
-  if (!household) return no("picnic_unavailable", 501);
-  const [row] = await sql`select encrypted_token from picnic_connections where household_id = ${household.id}`;
+async function context() {
+  const user = await getSessionUser();
+  if (!user || !sql) return null;
+  const household = await householdForUser(user.id);
+  if (!household) return null;
+  return { user, household };
+}
+
+function disabled(reason: string) {
+  return NextResponse.json({ configured: false, connected: false, reason }, { status: 501 });
+}
+
+export async function GET() {
+  if (!picnicEncryptionConfigured()) return disabled("encryption_key_missing");
+  const ctx = await context();
+  if (!ctx) return disabled("login_or_household_missing");
+  await ensureTable();
+  const rows = await sql!`
+    select household_id, updated_at from picnic_connections
+    where household_id = ${ctx.household.id}`;
+  return NextResponse.json({
+    configured: true,
+    connected: rows.length > 0,
+    updatedAt: rows[0]?.updated_at ?? null,
+  });
+}
+
+export async function DELETE() {
+  const ctx = await context();
+  if (!ctx) return disabled("login_or_household_missing");
+  await ensureTable();
+  // Best-effort logout at Picnic, then always delete our token.
   try {
-    if (body.action === "status") return NextResponse.json({ connected: Boolean(row) });
-    if (body.action === "disconnect") {
-      await sql`delete from picnic_connections where household_id = ${household.id}`;
-      return NextResponse.json({ connected: false });
+    const rows = await sql!`
+      select encrypted_token from picnic_connections
+      where household_id = ${ctx.household.id}`;
+    if (rows[0]?.encrypted_token && picnicEncryptionConfigured()) {
+      const client = await createPicnicClient(decryptToken(String(rows[0].encrypted_token)));
+      await client.auth.logout().catch(() => null);
     }
-    if (body.action === "connect") {
+  } catch { /* token deletion below still happens */ }
+  await sql!`delete from picnic_connections where household_id = ${ctx.household.id}`;
+  return NextResponse.json({ ok: true, connected: false });
+}
+
+export async function POST(request: Request) {
+  if (!picnicEncryptionConfigured()) return disabled("encryption_key_missing");
+  const ctx = await context();
+  if (!ctx) return disabled("login_or_household_missing");
+  await ensureTable();
+  const body = await request.json().catch(() => ({})) as Record<string, unknown>;
+  const action = String(body.action ?? "");
+
+  try {
+    if (action === "connect") {
+      const email = String(body.email ?? "").trim();
+      const password = String(body.password ?? "");
+      const code = String(body.code ?? "").trim();
+      if (!email || !password) {
+        return NextResponse.json({ error: "credentials_missing" }, { status: 400 });
+      }
       const client = await createPicnicClient();
-      const login = await client.auth.login(String(body.email ?? ""), String(body.password ?? ""));
-      let key = login.authKey;
+      const login = await client.auth.login(email, password);
+      let authKey = login.authKey;
       if (login.secondFactorAuthenticationRequired) {
-        const code = String(body.code ?? "").trim();
         if (!code) {
           await client.auth.generate2FACode("SMS");
           return NextResponse.json({ needsCode: true });
         }
-        key = (await client.auth.verify2FACode(code)).authKey;
+        authKey = (await client.auth.verify2FACode(code)).authKey;
       }
-      await sql`
-        insert into picnic_connections (household_id, encrypted_token, connected_by)
-        values (${household.id}, ${encryptToken(key)}, ${user.id})
-        on conflict (household_id) do update set
-          encrypted_token = excluded.encrypted_token, connected_by = excluded.connected_by, updated_at = now()`;
-      return NextResponse.json({ connected: true });
+      await sql!`
+        insert into picnic_connections (household_id, encrypted_token, country_code, connected_by, updated_at)
+        values (${ctx.household.id}, ${encryptToken(authKey)}, 'DE', ${ctx.user.id}, now())
+        on conflict (household_id)
+        do update set encrypted_token = excluded.encrypted_token,
+          connected_by = excluded.connected_by, updated_at = now()`;
+      return NextResponse.json({ ok: true, connected: true });
     }
-    if (!row) return no("picnic_not_connected", 409);
-    const client = await createPicnicClient(decryptToken(String(row.encrypted_token)));
-    const items = (Array.isArray(body.items) ? body.items : []).slice(0, 80) as Record<string, unknown>[];
-    if (body.action === "preview") {
-      return NextResponse.json({
-        lines: await previewPicnicCart(client, items.map((i) => ({
-          key: String(i.key), searchTermDe: String(i.term).slice(0, 80), label: String(i.label), packs: qty(i.packs),
-        }))),
-      });
+
+    if (action === "preview" || action === "add") {
+      const rows = await sql!`
+        select encrypted_token from picnic_connections
+        where household_id = ${ctx.household.id}`;
+      if (!rows[0]?.encrypted_token) {
+        return NextResponse.json({ error: "picnic_not_connected" }, { status: 409 });
+      }
+      const client = await createPicnicClient(decryptToken(String(rows[0].encrypted_token)));
+      if (action === "preview") {
+        const items = (Array.isArray(body.items) ? body.items : [])
+          .slice(0, 80)
+          .map((raw) => {
+            const item = raw as Partial<PicnicCartItemInput>;
+            return {
+              key: String(item.key ?? ""),
+              searchTermDe: String(item.searchTermDe ?? "").slice(0, 80),
+              label: String(item.label ?? item.searchTermDe ?? ""),
+              packs: Math.max(1, Math.min(20, Math.round(Number(item.packs) || 1))),
+            };
+          })
+          .filter((item) => item.key && item.searchTermDe);
+        const lines = await previewPicnicCart(client, items);
+        return NextResponse.json({ lines });
+      }
+      const selections = (Array.isArray(body.selections) ? body.selections : [])
+        .slice(0, 80)
+        .map((raw) => {
+          const item = raw as { key?: unknown; productId?: unknown; packs?: unknown };
+          return {
+            key: String(item.key ?? ""),
+            productId: String(item.productId ?? ""),
+            packs: Math.max(1, Math.min(20, Math.round(Number(item.packs) || 1))),
+          };
+        })
+        .filter((item) => item.key && /^s\d+$/.test(item.productId));
+      const result = await addPicnicCart(client, selections);
+      return NextResponse.json(result);
     }
-    if (body.action === "add") {
-      return NextResponse.json(await addPicnicCart(client, items
-        .filter((i) => /^s\d+$/.test(String(i.productId)))
-        .map((i) => ({ key: String(i.key), productId: String(i.productId), packs: qty(i.packs) }))));
-    }
-    return no("unknown_action", 400);
+
+    return NextResponse.json({ error: "unknown_action" }, { status: 400 });
   } catch (error) {
-    // never echo credentials or upstream payloads
-    return isBlockedError(error) ? no("picnic_blocked", 429) : no("picnic_failed", 502);
+    if (isBlockedError(error)) {
+      return NextResponse.json({ error: "picnic_blocked", blocked: true }, { status: 429 });
+    }
+    // Never echo credentials or upstream payloads.
+    return NextResponse.json({ error: "picnic_failed" }, { status: 502 });
   }
 }

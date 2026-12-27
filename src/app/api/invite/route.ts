@@ -1,14 +1,19 @@
 import { NextResponse } from "next/server";
-import { joinHousehold } from "@/lib/household";
-import { currentUser, database } from "@/lib/server";
+import { getSessionUser } from "@/lib/auth/server";
+import { sql } from "@/lib/db";
 
+/** Join a household with an invite code (second parent). */
 export async function POST(request: Request) {
-  const user = await currentUser();
-  if (!user) return NextResponse.json({ error: "login" }, { status: 401 });
-  const { code } = (await request.json().catch(() => ({}))) as { code?: string };
-  if (!(await joinHousehold(await database(), user.id, String(code ?? "")))) {
-    await new Promise((r) => setTimeout(r, 1000)); // slows down guessing
-    return NextResponse.json({ error: "invalid_code" }, { status: 404 });
-  }
-  return NextResponse.json({ ok: true });
+  const user = await getSessionUser();
+  if (!user || !sql) return NextResponse.json({ error: "not_configured" }, { status: 501 });
+  const { code } = (await request.json()) as { code?: string };
+  if (!code) return NextResponse.json({ error: "missing_code" }, { status: 400 });
+  const rows = await sql`
+    select id from households where upper(invite_code) = upper(${code.trim()}) limit 1`;
+  if (!rows[0]) return NextResponse.json({ error: "invalid_code" }, { status: 404 });
+  await sql`
+    insert into household_members (household_id, user_id, role)
+    values (${rows[0].id}, ${user.id}, 'member')
+    on conflict (household_id, user_id) do nothing`;
+  return NextResponse.json({ ok: true, role: "member" });
 }
