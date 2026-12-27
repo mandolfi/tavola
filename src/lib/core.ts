@@ -1,4 +1,7 @@
 import { INGREDIENTS, RECIPES, ingredientById, type Recipe } from "./recipes";
+import {
+  isFastFoodName, mealTypesForExternal, translateMealName,
+} from "./themealdb";
 
 // External recipes (TheMealDB) registered at runtime; local catalogue is
 // always present as fallback. Kids/fixed/breakfast stay local-only because
@@ -6,7 +9,25 @@ import { INGREDIENTS, RECIPES, ingredientById, type Recipe } from "./recipes";
 let extraRecipes: Recipe[] = [];
 export function setExtraRecipes(recipes: Recipe[]) {
   const localIds = new Set(RECIPES.map((r) => r.id));
-  extraRecipes = recipes.filter((r) => !localIds.has(r.id));
+  extraRecipes = recipes
+    .filter((r) => !localIds.has(r.id))
+    // Stored external recipes from older versions: re-apply CR15 meal
+    // sensibility and CR16 name translation so a saved plan upgrades
+    // even before the next TheMealDB fetch lands.
+    .flatMap((r) => {
+      if (r.source !== "themealdb") return [r];
+      const mealTypes = mealTypesForExternal(r.names.en);
+      if (!mealTypes) return [];
+      return [{
+        ...r, mealTypes,
+        fastFood: r.fastFood ?? (isFastFoodName(r.names.en) || undefined),
+        names: {
+          en: r.names.en,
+          it: translateMealName(r.names.en, "it"),
+          de: translateMealName(r.names.en, "de"),
+        },
+      }];
+    });
 }
 export function allRecipes(): Recipe[] {
   return extraRecipes.length ? [...RECIPES, ...extraRecipes] : RECIPES;
@@ -139,6 +160,8 @@ export interface MealVariant {
   personIds: string[];
   recipeId: string;
   leftover?: boolean;
+  /** Where the leftovers were cooked (CR15), for "avanzi di …" labels. */
+  leftoverFrom?: { day: number; meal: MealType };
 }
 
 export interface PlanSlot {
@@ -514,6 +537,15 @@ function mulberry32(seed: number) {
   };
 }
 
+/** Kid-friendly dishes that are also real adult/family food: adults may
+ *  choose them and the kids share the same preparation (CR15). */
+const ADULT_FAMILY_DISHES = new Set([
+  "spaghetti-bolognese", "pizza-margherita", "ham-pizza",
+  "pesto-pea-penne", "schinkennudeln", "minestrone", "chicken-rice-soup",
+  "penne-cream-ham", "roast-chicken-potatoes", "turkey-meatballs-penne",
+  "chicken-schnitzel", "tomato-basil-spaghetti", "chicken-carrot-pilaf",
+]);
+
 const KCAL_TARGET: Record<MealType, number> = {
   breakfast: 380, lunch: 550, dinner: 620, snack: 160,
 };
@@ -577,7 +609,9 @@ export function generatePlan(input: GenerateInput): PlanSlot[] {
     let h = settings.seed;
     const str = groupKey + ":" + recipeId;
     for (let i = 0; i < str.length; i++) h = (Math.imul(h, 31) + str.charCodeAt(i)) | 0;
-    return ((Math.abs(h) % 1000) / 1000) * 2 + (affinitySeed.get(recipeId) ?? 0);
+    // CR15 cook-less: affinity is mostly shared, so compatible groups
+    // converge on the same dish instead of each cooking their own.
+    return ((Math.abs(h) % 1000) / 1000) * 0.35 + (affinitySeed.get(recipeId) ?? 0) * 2;
   };
 
   for (let iter = 0; iter < iterations; iter++) {
@@ -594,6 +628,12 @@ export function generatePlan(input: GenerateInput): PlanSlot[] {
     const groupPrevDinner = new Map<string, { protein: string; cuisine: string }>();
     let leftoverCount = 0;
     let prevDinnerVariants: MealVariant[] = [];
+    let prevLunchVariants: MealVariant[] = [];
+    // CR15: recipes already COOKED this week (any group, any meal).
+    // Cooking the same dish twice is the worst outcome — leftovers are
+    // the only sanctioned repeat.
+    const cookedRecipes = new Map<string, number>();
+    const lastLeftoverDay = new Map<string, number>();
     let totalScore = 0;
 
     const bump = (outer: Map<string, Map<string, number>>, key: string, id: string) => {
@@ -628,6 +668,7 @@ export function generatePlan(input: GenerateInput): PlanSlot[] {
         if (fixed) {
           slots.push({ day, meal, recipeId: null, locked: true, skipped: fixed.preset === "eatingOut", servingsOverride: null, leftover: fixed.preset === "leftovers", fixedMealId: fixed.id });
           if (meal === "dinner") prevDinnerVariants = [];
+          if (meal === "lunch") prevLunchVariants = [];
           continue;
         }
         const keep = preserved.get(key);
@@ -642,7 +683,11 @@ export function generatePlan(input: GenerateInput): PlanSlot[] {
               groupMeatDinners.set(gk, (groupMeatDinners.get(gk) ?? 0) + 1);
             }
           }
+          for (const v of slotVariants(keep, persons)) {
+            if (!v.leftover) cookedRecipes.set(v.recipeId, (cookedRecipes.get(v.recipeId) ?? 0) + 1);
+          }
           if (meal === "dinner") prevDinnerVariants = slotVariants(keep, persons);
+          if (meal === "lunch") prevLunchVariants = slotVariants(keep, persons);
           continue;
         }
 
@@ -660,23 +705,55 @@ export function generatePlan(input: GenerateInput): PlanSlot[] {
           const lowCalGroup = diets.has("lowCal");
           const unrestricted = group.diets.length === 0;
 
-          // Planned leftovers: yesterday's dinner variant for THIS group
-          // (matched by overlapping people) becomes today's lunch.
-          if (
-            meal === "lunch" && day > 0 && leftoverCount < 3 &&
-            (settings.objective === "zeroWaste" || settings.objective === "lowCost") &&
-            rand() < (settings.objective === "zeroWaste" ? 0.8 : 0.5)
-          ) {
-            const prev = prevDinnerVariants.find((v) =>
-              v.personIds.some((id) => group.persons.some((p) => p.id === id)));
-            const prevRecipe = prev ? allRecipes().find((r) => r.id === prev.recipeId) : undefined;
-            if (prev && prevRecipe?.leftover && recipeAllowed(prevRecipe, group.persons)
-              && (!kidGroup || prevRecipe.kidFriendly)) {
-              variants.push({ personIds: group.persons.map((p) => p.id), recipeId: prev.recipeId, leftover: true });
-              chosenRecipes.push(prevRecipe);
-              totalScore += 2.5 * w.reuse;
-              leftoverCount++;
-              continue;
+          // Planned leftovers (CR15, cook-less): a dish cooked for one
+          // group/meal feeds another group/meal as declared leftovers —
+          // yesterday's dinner -> today's lunch, today's lunch -> tonight.
+          // Cross-group leftovers are always taken (fresh dish for this
+          // group, zero cooking); same-group leftovers most of the time,
+          // never two days running for the same group.
+          const leftoverSource = meal === "lunch" && day > 0
+            ? { variants: prevDinnerVariants, from: { day: day - 1, meal: "dinner" as MealType } }
+            : meal === "dinner"
+              ? { variants: prevLunchVariants, from: { day, meal: "lunch" as MealType } }
+              : null;
+          if (leftoverSource && leftoverCount < 5
+            && (lastLeftoverDay.get(gk) ?? -9) < day - 1) {
+            const options = leftoverSource.variants
+              .filter((v) => !v.leftover)
+              .map((v) => ({ v, r: allRecipes().find((x) => x.id === v.recipeId) }))
+              .filter(({ r }) => r?.leftover && recipeAllowed(r, group.persons)
+                && (!kidGroup || r.kidFriendly)
+                && !variants.some((x) => x.recipeId === r.id && x.leftover))
+              .sort((a, b) => {
+                const cross = (x: typeof a) =>
+                  x.v.personIds.some((id) => group.persons.some((p) => p.id === id)) ? 0 : 1;
+                return cross(b) - cross(a);
+              });
+            const pick = options[0];
+            if (pick?.r) {
+              const crossGroup = !pick.v.personIds.some(
+                (id) => group.persons.some((p) => p.id === id));
+              // Adults rarely want the kids' leftover tomato rice.
+              const fromKids = pick.v.personIds.every((id) =>
+                persons.find((p) => p.id === id)?.diets.includes("kid"));
+              const pTake = crossGroup && fromKids && !kidGroup
+                  && !ADULT_FAMILY_DISHES.has(pick.r.id) ? 0.2
+                : crossGroup ? 0.92
+                : settings.objective === "zeroWaste" || settings.objective === "lowCost" ? 0.85
+                : meal === "lunch" ? 0.62 : 0.35;
+              if (rand() < pTake) {
+                variants.push({
+                  personIds: group.persons.map((p) => p.id),
+                  recipeId: pick.r.id, leftover: true,
+                  leftoverFrom: leftoverSource.from,
+                });
+                chosenRecipes.push(pick.r);
+                noteUse(gk, pick.r);
+                totalScore += 16; // zero cooking beats a new preparation
+                leftoverCount++;
+                lastLeftoverDay.set(gk, day);
+                continue;
+              }
             }
           }
 
@@ -717,6 +794,22 @@ export function generatePlan(input: GenerateInput): PlanSlot[] {
             // CR14: real TheMealDB recipes preferred when well mapped;
             // local recipes remain for kids/fixed/fallback.
             let score = (r.source === "themealdb" ? 1.6 : 0) + rand() * 2.4 + affinityFor(gk, r.id) * (settings.objective === "lowCal" ? 0.2 : settings.objective === "lowCost" ? 0.45 : 1);
+            // CR15 cook-less, worst case first: this dish was already
+            // cooked this week for someone/some meal. Cooking it again
+            // instead of sharing it then (or eating its leftovers) is
+            // nearly forbidden — a different dish always wins.
+            const cookedBefore = cookedRecipes.get(r.id) ?? 0;
+            if (cookedBefore > 0 && !chosenRecipes.some((c) => c.id === r.id)) {
+              score -= (meal === "snack" ? 14 : 90) * cookedBefore;
+            }
+            // Sandwich/burger material: fine at lunch, not a cooked dinner.
+            if (r.fastFood) score -= meal === "dinner" ? 16 : 4;
+            // Adults do not eat the kids' menu just to save a pan: a
+            // kid dish only wins for adults when it is a real family
+            // dish everyone eats (bolognese, pizza, pesto penne...),
+            // in which case the kids can share that preparation.
+            if (!kidGroup && r.kidFriendly && meal === "dinner"
+              && !ADULT_FAMILY_DISHES.has(r.id)) score -= 7;
             // Reuse bonus ONLY for staples / expiring stock (CR5 lesson).
             let reuse = 0;
             for (const i of r.ingredients) {
@@ -774,20 +867,27 @@ export function generatePlan(input: GenerateInput): PlanSlot[] {
               } else if (unrestricted && meal === "dinner") {
                 // No constraints: real meat belongs in the week. Nudge
                 // towards 2–3 meat dinners instead of accidental veg-only.
-                score += meatDinners < 2 ? 6.5 : meatDinners < 3 ? 2.5 : -1.5;
+                score += meatDinners < 2 ? 15 : meatDinners < 3 ? 5 : -1.5;
               } else if (unrestricted && meal === "lunch") {
                 score += 0.6;
               }
             }
-            // Adults do not need the kids' menu when they have their own dish.
-            if (!kidGroup && r.kidFriendly && meal === "dinner"
-              && ["oven-chicken-nuggets", "fish-fingers-peas", "mini-meatballs-mash",
-                  "cheesy-potato-bake", "creamy-carrot-risotto"].includes(r.id)) score -= 5;
             // Shared base with the variants already chosen for this meal:
             // one pot of pasta/rice/potatoes, different proteins on top.
             // A bonus, never a straitjacket — a bad dish stays bad.
             if (chosenRecipes.length) {
-              if (chosenRecipes.some((c) => c.id === r.id)) score -= meal === "snack" ? 0 : 4.5;
+              // CR15: same dish as another group at THIS meal = one
+              // preparation for everyone. The strongest bonus in the
+              // optimizer, short of hard diet constraints (candidates
+              // are already filtered for this group).
+              if (variants.some((v) => v.recipeId === r.id && !v.leftover)) {
+                // Adults sharing beats almost everything except the
+                // standard adult's meat dinners; kids joining the
+                // adults' family dish is welcome, not forced.
+                score += meal === "snack" ? 5 : kidGroup ? 9 : 11.5;
+              } else if (variants.some((v) => v.recipeId === r.id && v.leftover)) {
+                score -= 40; // fresh-cooking what another group eats as leftovers
+              }
               const shared = new Set<string>();
               for (const c of chosenRecipes) {
                 for (const i of r.ingredients) {
@@ -796,10 +896,11 @@ export function generatePlan(input: GenerateInput): PlanSlot[] {
                   }
                 }
               }
-              score += Math.min(3, shared.size) * 1.35;
+              score += Math.min(3, shared.size) * 2.1;
               if (chosenRecipes.some((c) => c.cuisine === r.cuisine)) score += 0.4;
-              // Same protein for everyone is the old compromise in disguise.
-              if (chosenRecipes.some((c) => c.mainProtein === r.mainProtein)) score -= 7;
+              // Same protein, different dish: still two pans — mild
+              // penalty only, cook-less sharing already won above.
+              if (chosenRecipes.some((c) => c.id !== r.id && c.mainProtein === r.mainProtein)) score -= 2.5;
             }
             if (score > chosenScore) { chosenScore = score; chosen = r; }
           }
@@ -818,6 +919,7 @@ export function generatePlan(input: GenerateInput): PlanSlot[] {
         if (!variants.length) {
           slots.push({ day, meal, recipeId: null, locked: false, skipped: true, servingsOverride: null, leftover: false });
           if (meal === "dinner") prevDinnerVariants = [];
+          if (meal === "lunch") prevLunchVariants = [];
           continue;
         }
         // Same dish chosen for two groups = one preparation: merge them.
@@ -832,7 +934,11 @@ export function generatePlan(input: GenerateInput): PlanSlot[] {
           locked: false, skipped: false, servingsOverride: null,
           leftover: merged.some((v) => v.leftover),
         });
+        for (const v of merged) {
+          if (!v.leftover) cookedRecipes.set(v.recipeId, (cookedRecipes.get(v.recipeId) ?? 0) + 1);
+        }
         if (meal === "dinner") prevDinnerVariants = merged;
+        if (meal === "lunch") prevLunchVariants = merged;
       }
     }
 
@@ -956,11 +1062,39 @@ export function buildShoppingList(
   );
 }
 
+/** CR15 cook-less metrics: distinct preparations cooked in the week
+ *  (lunch+dinner, leftovers excluded) and repeat cooks of the same dish
+ *  without a leftover relation — the number Marco complained about. */
+export function planPreparations(
+  slots: PlanSlot[], persons: Person[],
+): { preparations: number; repeatCooks: number; leftoverUses: number } {
+  let preparations = 0, repeatCooks = 0, leftoverUses = 0;
+  const cooked = new Map<string, number>();
+  for (const slot of slots) {
+    if (slot.meal !== "lunch" && slot.meal !== "dinner") continue;
+    if (slot.skipped || slot.fixedMealId) continue;
+    const distinct = new Set<string>();
+    for (const v of slotVariants(slot, persons)) {
+      if (v.leftover) { leftoverUses++; continue; }
+      distinct.add(v.recipeId);
+    }
+    preparations += distinct.size;
+    for (const id of distinct) {
+      const n = (cooked.get(id) ?? 0) + 1;
+      cooked.set(id, n);
+      if (n > 1) repeatCooks++;
+    }
+  }
+  return { preparations, repeatCooks, leftoverUses };
+}
+
 export interface PlanTotals {
   estCost: number;
   avgKcalPerPersonDay: number;
   totalMinutes: number;
   leftoverMeals: number;
+  preparations: number;
+  repeatCooks: number;
   vegetarianDinners: number;
   reusedIngredients: { ingredientId: string; times: number }[];
   expiringUsed: string[];
@@ -1004,7 +1138,7 @@ export function planTotals(
     for (const variant of variants) {
       const recipe = allRecipes().find((r) => r.id === variant.recipeId);
       if (!recipe) continue;
-      distinct.set(recipe.id, recipe);
+      if (!variant.leftover) distinct.set(recipe.id, recipe);
       const servings = variantServings(slot, variant, persons);
       kcalWeighted += recipe.kcal * servings;
       servingsTotal += servings;
@@ -1027,6 +1161,8 @@ export function planTotals(
     avgKcalPerPersonDay: Math.round(kcalWeighted / adultEqTotal / 7),
     totalMinutes,
     leftoverMeals,
+    preparations: planPreparations(slots, persons).preparations,
+    repeatCooks: planPreparations(slots, persons).repeatCooks,
     vegetarianDinners,
     reusedIngredients: [...ingredientUse.entries()]
       .filter(([, n]) => n >= 3)
@@ -1147,6 +1283,7 @@ export function alternativesFor(
         (settings.objective === "quick" ? -recipe.minutes / 10 : 0) -
         recipe.minutes / 60 +
         (group.some((p) => p.diets.includes("lowMeat")) && hasMeat(recipe) ? -2.5 : 0) +
+        (recipe.fastFood ? (slot.meal === "dinner" ? -8 : -2) : 0) +
         (group.length && group.every((p) => p.diets.length === 0) && hasMeat(recipe) ? 0.7 : 0),
     }))
     .sort((a, b) => b.score - a.score)
