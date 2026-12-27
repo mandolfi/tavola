@@ -1,5 +1,20 @@
 import { INGREDIENTS, RECIPES, ingredientById, type Recipe } from "./recipes";
 
+// External recipes (TheMealDB) registered at runtime; local catalogue is
+// always present as fallback. Kids/fixed/breakfast stay local-only because
+// external recipes are never marked kidFriendly.
+let extraRecipes: Recipe[] = [];
+export function setExtraRecipes(recipes: Recipe[]) {
+  const localIds = new Set(RECIPES.map((r) => r.id));
+  extraRecipes = recipes.filter((r) => !localIds.has(r.id));
+}
+export function allRecipes(): Recipe[] {
+  return extraRecipes.length ? [...RECIPES, ...extraRecipes] : RECIPES;
+}
+export function recipeById(id: string | null | undefined): Recipe | undefined {
+  return id ? allRecipes().find((r) => r.id === id) : undefined;
+}
+
 export type Locale = "en" | "it" | "de";
 export type MealType = "breakfast" | "lunch" | "dinner" | "snack";
 export type Objective = "zeroWaste" | "lowCost" | "lowCal" | "balanced" | "quick";
@@ -360,7 +375,7 @@ export const BASE_INGREDIENTS = new Set([
 /** Base ingredients shared by every distinct dish in the slot. */
 export function sharedBaseIngredients(slot: PlanSlot, persons: Person[]): string[] {
   const recipes = [...new Set(slotVariants(slot, persons).map((v) => v.recipeId))]
-    .map((id) => RECIPES.find((r) => r.id === id))
+    .map((id) => allRecipes().find((r) => r.id === id))
     .filter((r): r is Recipe => Boolean(r));
   if (recipes.length < 2) return [];
   const [first, ...rest] = recipes;
@@ -381,14 +396,15 @@ export function planNeedsVariantMigration(slots: PlanSlot[], persons: Person[]):
 
 const tagsCache = new Map<string, Set<string>>();
 export function recipeIngredientTags(recipe: Recipe): Set<string> {
-  const cached = tagsCache.get(recipe.id);
+  const cacheKey = recipe.id + "|" + (recipe.extraTags ?? []).join(",");
+  const cached = tagsCache.get(cacheKey);
   if (cached) return cached;
-  const tags = new Set<string>();
+  const tags = new Set<string>(recipe.extraTags ?? []);
   for (const ing of recipe.ingredients) {
     const def = ingredientById.get(ing.id);
     def?.tags.forEach((t) => tags.add(t));
   }
-  tagsCache.set(recipe.id, tags);
+  tagsCache.set(cacheKey, tags);
   return tags;
 }
 
@@ -554,7 +570,7 @@ export function generatePlan(input: GenerateInput): PlanSlot[] {
   // Per-seed recipe affinity: regenerating (seed+1) genuinely reshuffles
   // which good recipes win, instead of converging on the same optimum.
   const affinityRand = mulberry32(settings.seed * 2654435761);
-  const affinitySeed = new Map(RECIPES.map((r) => [r.id, affinityRand()]));
+  const affinitySeed = new Map(allRecipes().map((r) => [r.id, affinityRand()]));
   // Affinity differs per profile group, otherwise every group converges
   // on the same "optimal" dish and variants collapse into one.
   const affinityFor = (groupKey: string, recipeId: string) => {
@@ -618,7 +634,7 @@ export function generatePlan(input: GenerateInput): PlanSlot[] {
         if (keep) {
           slots.push({ ...keep });
           for (const v of slotVariants(keep, persons)) {
-            const r = RECIPES.find((x) => x.id === v.recipeId);
+            const r = allRecipes().find((x) => x.id === v.recipeId);
             if (!r) continue;
             const gk = groupPersons(persons.filter((p) => v.personIds.includes(p.id)))[0]?.key ?? "standard";
             noteUse(gk, r);
@@ -653,7 +669,7 @@ export function generatePlan(input: GenerateInput): PlanSlot[] {
           ) {
             const prev = prevDinnerVariants.find((v) =>
               v.personIds.some((id) => group.persons.some((p) => p.id === id)));
-            const prevRecipe = prev ? RECIPES.find((r) => r.id === prev.recipeId) : undefined;
+            const prevRecipe = prev ? allRecipes().find((r) => r.id === prev.recipeId) : undefined;
             if (prev && prevRecipe?.leftover && recipeAllowed(prevRecipe, group.persons)
               && (!kidGroup || prevRecipe.kidFriendly)) {
               variants.push({ personIds: group.persons.map((p) => p.id), recipeId: prev.recipeId, leftover: true });
@@ -667,13 +683,15 @@ export function generatePlan(input: GenerateInput): PlanSlot[] {
           const candKey = [meal, gk, vegDaySet.has(day), day < 5, lowCalGroup].join("|");
           let candidates = candidateCache.get(candKey);
           if (!candidates) {
-            candidates = RECIPES.filter(
+            candidates = allRecipes().filter(
               (r) => r.mealTypes.includes(meal) && recipeAllowed(r, group.persons),
             );
             // Dieta bambino applies to the kids' variant only, not the meal.
-            if (kidGroup && meal !== "snack") {
+            // Strict (CR13): kids only ever get audited kid-friendly dishes,
+            // leftovers included — no fallback to adult food.
+            if (kidGroup) {
               const kidOk = candidates.filter((r) => r.kidFriendly);
-              if (kidOk.length >= 3) candidates = kidOk;
+              if (kidOk.length) candidates = kidOk;
             }
             if (vegDaySet.has(day) && (meal === "lunch" || meal === "dinner")) {
               const veg = candidates.filter(isVegetarian);
@@ -696,7 +714,9 @@ export function generatePlan(input: GenerateInput): PlanSlot[] {
           const meatDinners = groupMeatDinners.get(gk) ?? 0;
           const prev = groupPrevDinner.get(gk);
           for (const r of candidates) {
-            let score = rand() * 2.4 + affinityFor(gk, r.id) * (settings.objective === "lowCal" ? 0.2 : settings.objective === "lowCost" ? 0.45 : 1);
+            // CR14: real TheMealDB recipes preferred when well mapped;
+            // local recipes remain for kids/fixed/fallback.
+            let score = (r.source === "themealdb" ? 1.6 : 0) + rand() * 2.4 + affinityFor(gk, r.id) * (settings.objective === "lowCal" ? 0.2 : settings.objective === "lowCost" ? 0.45 : 1);
             // Reuse bonus ONLY for staples / expiring stock (CR5 lesson).
             let reuse = 0;
             for (const i of r.ingredients) {
@@ -891,7 +911,7 @@ export function buildShoppingList(
     for (const variant of slotVariants(slot, persons)) {
       const servings = variantServings(slot, variant, persons);
       if (!servings) continue;
-      const recipe = RECIPES.find((r) => r.id === variant.recipeId);
+      const recipe = allRecipes().find((r) => r.id === variant.recipeId);
       if (!recipe) continue;
       for (const ing of recipe.ingredients) {
         needed.set(ing.id, (needed.get(ing.id) ?? 0) + ing.qty * servings);
@@ -982,7 +1002,7 @@ export function planTotals(
     const distinct = new Map<string, Recipe>();
     let allVegetarian = true;
     for (const variant of variants) {
-      const recipe = RECIPES.find((r) => r.id === variant.recipeId);
+      const recipe = allRecipes().find((r) => r.id === variant.recipeId);
       if (!recipe) continue;
       distinct.set(recipe.id, recipe);
       const servings = variantServings(slot, variant, persons);
@@ -1107,15 +1127,15 @@ export function alternativesFor(
     ? slotVariants(slot, persons).find((v) =>
         v.personIds.some((id) => personIds.includes(id)))?.recipeId
     : slot.recipeId;
-  const current = RECIPES.find((r) => r.id === currentId);
+  const current = allRecipes().find((r) => r.id === currentId);
   const servings = personIds?.length
     ? group.reduce((a, p) => a + adultEquivalent(p.age), 0) || 1
     : slotServings(slot, persons) || 1;
   const kidGroup = group.some((p) => p.diets.includes("kid"));
-  return RECIPES.filter(
+  return allRecipes().filter(
     (r) => r.mealTypes.includes(slot.meal) && r.id !== currentId
       && recipeAllowed(r, group)
-      && (!kidGroup || slot.meal === "snack" || r.kidFriendly),
+      && (!kidGroup || r.kidFriendly),
   )
     .map((recipe) => ({
       recipe,

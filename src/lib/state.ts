@@ -1,4 +1,5 @@
 import { normalizePerson, type FixedMeal, type InventoryItem, type Person, type PlanSettings, type PlanSlot } from "./core";
+import type { Recipe } from "./recipes";
 
 export interface HouseholdState {
   householdName: string;
@@ -14,6 +15,8 @@ export interface HouseholdState {
   packOverrides: Record<string, number>;
   onboarded: boolean;
   fixedMeals: FixedMeal[];
+  /** Cached TheMealDB recipes used by the plan (survives API outages). */
+  externalRecipes?: Recipe[];
 }
 
 function isoPlus(days: number): string {
@@ -114,5 +117,6 @@ export function normalizeState(raw: unknown): HouseholdState {
     checked: Array.isArray(r.checked) ? r.checked : [],
     packOverrides: r.packOverrides ?? {},
     fixedMeals: Array.isArray(r.fixedMeals) ? r.fixedMeals : [],
+    externalRecipes: Array.isArray(r.externalRecipes) ? r.externalRecipes : [],
   };
 }
