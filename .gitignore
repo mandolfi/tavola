@@ -7,3 +7,6 @@ node_modules/
 next-env.d.ts
 .DS_Store
 screenshots/
+
+# QA screenshots stay local (text-only snapshot push)
+docs/qa/*.png

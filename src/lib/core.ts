@@ -16,8 +16,10 @@ export interface Person {
   dislikes: string[];   // ingredient ids or free-text tokens
   diets: Diet[];
   allergies: string[];  // allergen keys: gluten, milk, egg, nuts, soy, fish, shellfish, sesame, peanut
-  /** presence[meal] = [weekday, weekend] */
+  /** legacy presence[meal] = [weekday, weekend]; kept for old saved states */
   presence: Record<MealType, [boolean, boolean]>;
+  /** presenceDays[meal][day] — day 0 Mon .. 6 Sun. Wins over legacy when present. */
+  presenceDays?: Record<MealType, boolean[]>;
 }
 
 export interface InventoryItem {
@@ -25,9 +27,13 @@ export interface InventoryItem {
   ingredientId: string; // catalog id, or "" for free text
   name: string;
   qty: number;
-  unit: "g" | "ml" | "pc";
+  unit: "g" | "ml" | "pc" | "pack";
+  /** when unit is "pack": base-unit amount per pack (g/ml/pc) */
+  packSize?: number;
   location: Location;
   expiresOn: string; // ISO date yyyy-mm-dd
+  /** simplified expiry choice the user picked, if any */
+  expiryBucket?: "thisWeek" | "nextWeek" | "afterNextWeek" | "longLife";
 }
 
 export interface PlanSlot {
@@ -59,9 +65,48 @@ export function adultEquivalent(age: number): number {
   return 1;
 }
 
+/** Expand legacy [weekday, weekend] presence into a 7-day grid. */
+export function expandPresence(person: Person): Record<MealType, boolean[]> {
+  const out = {} as Record<MealType, boolean[]>;
+  for (const meal of MEALS) {
+    const days = person.presenceDays?.[meal];
+    if (Array.isArray(days) && days.length === 7) {
+      out[meal] = days.map(Boolean);
+    } else {
+      const [weekday, weekend] = person.presence?.[meal] ?? [true, true];
+      out[meal] = [weekday, weekday, weekday, weekday, weekday, weekend, weekend];
+    }
+  }
+  return out;
+}
+
+/** Person with presenceDays guaranteed (soft migration of saved states). */
+export function normalizePerson(person: Person): Person {
+  return { ...person, presenceDays: expandPresence(person) };
+}
+
+export function isPresent(person: Person, day: number, meal: MealType): boolean {
+  const days = person.presenceDays?.[meal];
+  if (Array.isArray(days) && days.length === 7) return Boolean(days[day]);
+  return Boolean(person.presence?.[meal]?.[day >= 5 ? 1 : 0]);
+}
+
 export function presentPersons(persons: Person[], day: number, meal: MealType): Person[] {
-  const weekend = day >= 5;
-  return persons.filter((p) => p.presence[meal][weekend ? 1 : 0]);
+  return persons.filter((p) => isPresent(p, day, meal));
+}
+
+/** Set lunch+dinner presence for a pattern: all days / weekdays / weekend / none. */
+export function presencePattern(
+  person: Person, pattern: "all" | "weekdays" | "weekend" | "none",
+): Record<MealType, boolean[]> {
+  const days = expandPresence(person);
+  const value = (day: number) =>
+    pattern === "all" ? true : pattern === "none" ? false
+    : pattern === "weekdays" ? day < 5 : day >= 5;
+  for (const meal of ["lunch", "dinner"] as MealType[]) {
+    days[meal] = [0, 1, 2, 3, 4, 5, 6].map(value);
+  }
+  return days;
 }
 
 export function servingsFor(persons: Person[], day: number, meal: MealType): number {
@@ -228,6 +273,10 @@ export function generatePlan(input: GenerateInput): PlanSlot[] {
     for (let day = 0; day < 7; day++) {
       for (const meal of meals) {
         const key = `${day}-${meal}`;
+        if (servingsFor(persons, day, meal) <= 0) {
+          slots.push({ day, meal, recipeId: null, locked: false, skipped: true, servingsOverride: null, leftover: false });
+          continue;
+        }
         const keep = preserved.get(key);
         if (keep) {
           slots.push({ ...keep });
@@ -363,10 +412,15 @@ export function buildShoppingList(
   }
   const stock = new Map<string, number>();
   for (const item of inventory) {
-    if (!item.ingredientId) continue;
-    const def = ingredientById.get(item.ingredientId);
-    if (!def || def.unit !== item.unit) continue;
-    stock.set(item.ingredientId, (stock.get(item.ingredientId) ?? 0) + item.qty);
+    const id = item.ingredientId && ingredientById.has(item.ingredientId)
+      ? item.ingredientId
+      : recipeIdForInventoryName(item.name);
+    if (!id) continue;
+    const def = ingredientById.get(id)!;
+    const baseQty = item.unit === "pack"
+      ? item.qty * (item.packSize ?? def.packSize)
+      : item.unit === def.unit ? item.qty : 0;
+    if (baseQty > 0) stock.set(id, (stock.get(id) ?? 0) + baseQty);
   }
   const items: ShoppingItem[] = [];
   for (const [ingredientId, need] of needed) {
@@ -546,3 +600,19 @@ export function alternativesFor(
 
 export const ALL_INGREDIENTS = INGREDIENTS;
 export const ALL_RECIPES = RECIPES;
+
+const normName = (s: string) =>
+  s.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim();
+
+/** Free-text / catalogue-only inventory names that coincide with a recipe
+ *  ingredient (any locale) still subtract from the shopping list. */
+export function recipeIdForInventoryName(name: string): string | null {
+  const q = normName(name ?? "");
+  if (!q) return null;
+  const asId = q.replace(/\s+/g, "_");
+  if (ingredientById.has(asId)) return asId;
+  for (const def of INGREDIENTS) {
+    if (Object.values(def.names).some((n) => normName(n) === q)) return def.id;
+  }
+  return null;
+}

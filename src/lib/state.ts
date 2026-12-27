@@ -1,4 +1,4 @@
-import type { InventoryItem, Person, PlanSettings, PlanSlot } from "./core";
+import { normalizePerson, type InventoryItem, type Person, type PlanSettings, type PlanSlot } from "./core";
 
 export interface HouseholdState {
   householdName: string;
@@ -51,7 +51,7 @@ export function demoState(): HouseholdState {
     householdName: "Demo household",
     inviteCode: "DEMO-" + Math.random().toString(36).slice(2, 8).toUpperCase(),
     role: "owner",
-    persons,
+    persons: persons.map(normalizePerson),
     inventory,
     settings: { objective: "zeroWaste", budget: 140, maxWeekdayMinutes: 40, vegetarianDays: 2, includeSnack: false, seed: 7 },
     slots: [],
@@ -68,9 +68,9 @@ export function emptyState(): HouseholdState {
     householdName: "",
     inviteCode: "",
     role: "owner",
-    persons: [
+    persons: [normalizePerson(
       { id: "p1", name: "", age: 35, likes: [], dislikes: [], diets: [], allergies: [], presence: structuredClone(allHome) },
-    ],
+    )],
     inventory: [],
     settings: { objective: "balanced", budget: null, maxWeekdayMinutes: 40, vegetarianDays: 1, includeSnack: false, seed: 1 },
     slots: [],
@@ -79,5 +79,34 @@ export function emptyState(): HouseholdState {
     checked: [],
     packOverrides: {},
     onboarded: false,
+  };
+}
+
+/**
+ * Soft migration of any saved state (localStorage / household_state JSONB):
+ * fills missing fields from demo defaults, expands legacy weekday/weekend
+ * presence into the 7-day grid, and keeps old inventory items untouched.
+ */
+export function normalizeState(raw: unknown): HouseholdState {
+  const base = demoState();
+  if (!raw || typeof raw !== "object") return base;
+  const r = raw as Partial<HouseholdState>;
+  const persons = Array.isArray(r.persons) && r.persons.length
+    ? r.persons.map((p) => {
+        const template = { ...base.persons[0] };
+        if (!p.presenceDays) delete template.presenceDays;
+        return normalizePerson({ ...template, ...p });
+      })
+    : base.persons.map(normalizePerson);
+  return {
+    ...base,
+    ...r,
+    persons,
+    inventory: Array.isArray(r.inventory) ? r.inventory : base.inventory,
+    settings: { ...base.settings, ...(r.settings ?? {}) },
+    slots: Array.isArray(r.slots) ? r.slots : [],
+    customItems: Array.isArray(r.customItems) ? r.customItems : [],
+    checked: Array.isArray(r.checked) ? r.checked : [],
+    packOverrides: r.packOverrides ?? {},
   };
 }
