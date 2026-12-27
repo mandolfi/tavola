@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
-  isLocale, localeFromPath, localeRedirect, loginPath, resolveLocale,
+  isLocale, isPrefetchRequest, localeFromPath, localeRedirect, loginPath,
+  resolveLocale,
 } from "../src/lib/locale";
 
 describe("CR12 locale persistence", () => {
@@ -25,10 +26,14 @@ describe("CR12 locale persistence", () => {
     expect(localeRedirect("/privacy", "it")).toBe("/it/privacy");
   });
 
-  it("already-localized paths are left alone", () => {
-    expect(localeRedirect("/it", "en")).toBeNull();
-    expect(localeRedirect("/it/app", "en")).toBeNull();
-    expect(localeRedirect("/de/login", "it")).toBeNull();
+  it("CR17: explicit choice wins over the URL, both ways", () => {
+    expect(localeRedirect("/en/app", "it")).toBe("/it/app");
+    expect(localeRedirect("/it/app", "en")).toBe("/en/app");
+    expect(localeRedirect("/en", "it")).toBe("/it");
+    expect(localeRedirect("/de/login", "it")).toBe("/it/login");
+    expect(localeRedirect("/it/app", "it")).toBeNull();
+    // no choice yet: shared localized links are left alone
+    expect(localeRedirect("/it/app", undefined)).toBeNull();
     expect(localeRedirect("/unknown", "it")).toBeNull();
   });
 
@@ -45,5 +50,17 @@ describe("CR12 locale persistence", () => {
     expect(isLocale("it")).toBe(true);
     expect(isLocale("fr")).toBe(false);
     expect(isLocale(null)).toBe(false);
+  });
+});
+
+describe("CR17 prefetch safety", () => {
+  const headers = (h: Record<string, string>) => ({
+    get: (n: string) => h[n] ?? null,
+  });
+  it("prefetch requests are recognised (never redirected, never stored)", () => {
+    expect(isPrefetchRequest(headers({ "next-router-prefetch": "1" }))).toBe(true);
+    expect(isPrefetchRequest(headers({ purpose: "prefetch" }))).toBe(true);
+    expect(isPrefetchRequest(headers({ "sec-purpose": "prefetch;prerender" }))).toBe(true);
+    expect(isPrefetchRequest(headers({}))).toBe(false);
   });
 });

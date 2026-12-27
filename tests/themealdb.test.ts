@@ -21,12 +21,14 @@ const fixture: TheMealDbMeal = {
 };
 
 describe("CR14 TheMealDB mapping (fixture, no network)", () => {
-  it("maps a real-shaped meal, never kid, original name kept", () => {
+  it("maps a real-shaped meal, never kid, name translated (CR16)", () => {
     const mapped = mapMeal(fixture);
     expect(mapped).not.toBeNull();
     expect(mapped!.recipe.kidFriendly).toBe(false);
     expect(mapped!.recipe.source).toBe("themealdb");
-    expect(mapped!.recipe.names.it).toBe("Teriyaki Chicken Casserole");
+    expect(mapped!.recipe.names.en).toBe("Teriyaki Chicken Casserole");
+    expect(mapped!.recipe.names.it).toBe("Pollo teriyaki al forno");
+    expect(mapped!.recipe.names.de).toBe("Teriyaki-Hähnchen-Auflauf");
     expect(mapped!.recipe.sourceUrl).toBe("https://example.com/recipe");
     expect(mapped!.mapped).toBeGreaterThanOrEqual(5);
     expect(mapped!.recipe.unmappedIngredients?.join(" ")).toContain("Mirin");

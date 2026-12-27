@@ -24,7 +24,7 @@ export default function LanguageSwitcher({
     return (
       <div className="flex gap-2" role="group" aria-label="Language">
         {(["en", "it", "de"] as Locale[]).map((l) => (
-          <Link key={l} href={`/${l}${path}`} onClick={() => rememberLocale(l)}
+          <Link key={l} href={`/${l}${path}`} prefetch={false} onClick={() => rememberLocale(l)}
             aria-current={l === locale ? "true" : undefined}
             className={`chip ${l === locale ? "chip-on" : ""}`}>
             {l.toUpperCase()}
@@ -36,7 +36,7 @@ export default function LanguageSwitcher({
   return (
     <div className="flex rounded-full bg-white/70 p-1 text-xs font-bold ring-1 ring-sand" aria-label="Language">
       {(["en", "it", "de"] as Locale[]).map((l) => (
-        <Link key={l} href={`/${l}${path}`} onClick={() => rememberLocale(l)}
+        <Link key={l} href={`/${l}${path}`} prefetch={false} onClick={() => rememberLocale(l)}
           aria-current={l === locale ? "true" : undefined}
           className={`rounded-full px-2.5 py-1 ${l === locale ? "bg-terracotta text-white" : "text-deepgreen"}`}>
           {l.toUpperCase()}

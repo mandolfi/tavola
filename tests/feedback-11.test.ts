@@ -38,21 +38,33 @@ const variantFor = (slot: PlanSlot, personId: string) =>
   slotVariants(slot, family).find((v) => v.personIds.includes(personId));
 
 describe("CR11 — a dish per diet-profile group, not one compromise", () => {
-  it("dinner has 3 variants: low-meat, standard, kids together", () => {
+  it("dinner variants per group, cook-less sharing allowed (CR11+CR15)", () => {
     const dinners = plan().filter((s) => s.meal === "dinner" && !s.fixedMealId);
     expect(dinners).toHaveLength(6);
     for (const slot of dinners) {
       const variants = slotVariants(slot, family);
-      expect(variants.length).toBeGreaterThanOrEqual(2);
+      expect(variants.length).toBeGreaterThanOrEqual(1);
       expect(new Set(variants.map((v) => v.recipeId)).size)
         .toBeLessThanOrEqual(MAX_PREPARATIONS);
-      // kids share one variant, adults are not lumped in with them
+      // kids always together on an audited kid dish; an adult may only
+      // join them on a real family dish, never the kids' menu
       const kidVariant = variantFor(slot, "kid1")!;
-      expect(kidVariant.personIds.sort()).toEqual(["kid1", "kid2"]);
+      expect(kidVariant.personIds).toContain("kid2");
       expect(byId.get(kidVariant.recipeId)!.kidFriendly).toBe(true);
+      const adultsWithKids = kidVariant.personIds
+        .filter((id) => id === "lowMeatAdult" || id === "standardAdult");
+      if (adultsWithKids.length) {
+        expect(["spaghetti-bolognese", "pizza-margherita", "ham-pizza",
+          "pesto-pea-penne", "schinkennudeln", "minestrone",
+          "chicken-rice-soup", "penne-cream-ham", "roast-chicken-potatoes",
+          "turkey-meatballs-penne", "chicken-schnitzel",
+          "tomato-basil-spaghetti", "chicken-carrot-pilaf"])
+          .toContain(kidVariant.recipeId);
+      }
     }
-    const threeVariant = dinners.filter((s) => slotVariants(s, family).length === 3);
-    expect(threeVariant.length).toBeGreaterThanOrEqual(4);
+    // most dinners still split adults/kids into 2+ preparations
+    const split = dinners.filter((s) => slotVariants(s, family).length >= 2);
+    expect(split.length).toBeGreaterThanOrEqual(3);
   });
 
   it("standard adult gets real meat, low-meat adult mostly does not", () => {
@@ -160,8 +172,11 @@ describe("CR11 — a dish per diet-profile group, not one compromise", () => {
       persons: family, inventory: [], fixedMeals: [], existing: [...old, locked],
       settings: { objective: "balanced", budget: null, maxWeekdayMinutes: 40, vegetarianDays: 1, includeSnack: false, seed: 7 },
     });
-    expect(slotVariants(migrated.find((s) => s.day === 0 && s.meal === "dinner")!, family).length)
-      .toBeGreaterThanOrEqual(2);
+    const mondayVariants = slotVariants(
+      migrated.find((s) => s.day === 0 && s.meal === "dinner")!, family);
+    expect(mondayVariants.length).toBeGreaterThanOrEqual(1);
+    // everyone present is covered by some variant
+    expect(new Set(mondayVariants.flatMap((v) => v.personIds)).size).toBe(4);
     expect(migrated.find((s) => s.day === 1 && s.meal === "dinner")!.recipeId)
       .toBe("pizza-margherita");
     // saved state with variants round-trips through normalizeState
