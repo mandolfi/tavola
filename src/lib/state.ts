@@ -3,6 +3,7 @@ import type { Recipe } from "./recipes";
 import {
   emptyCustomRecipe, normalizeCustomRecipes, type CustomRecipe,
 } from "./custom-recipes";
+import { normalizePurchases, type Purchases } from "./grocery";
 
 export interface HouseholdState {
   householdName: string;
@@ -22,6 +23,8 @@ export interface HouseholdState {
   externalRecipes?: Recipe[];
   /** CR26: the household's own recipe book (import/manual), private. */
   customRecipes: CustomRecipe[];
+  /** CR32 grocery assistant: per-item picnic/bought records by key. */
+  purchases: Purchases;
 }
 
 function isoPlus(days: number): string {
@@ -72,6 +75,7 @@ export function demoState(): HouseholdState {
     onboarded: true,
     fixedMeals: [{ id: "fm-demo-sat", day: 5, meal: "dinner", preset: "frozenPizza" }],
     // Generic demo book entries (invented, no real household data).
+    purchases: {},
     customRecipes: [
       { ...emptyCustomRecipe("demo-custom-1"), source: "manual" as const,
         name: "Demo tomato pasta", carbs: true, vegetable: true,
@@ -107,6 +111,7 @@ export function emptyState(): HouseholdState {
     onboarded: false,
     fixedMeals: [],
     customRecipes: [],
+    purchases: {},
   };
 }
 
@@ -153,5 +158,6 @@ export function normalizeState(raw: unknown): HouseholdState {
     fixedMeals,
     externalRecipes: Array.isArray(r.externalRecipes) ? r.externalRecipes : [],
     customRecipes: normalizeCustomRecipes(r.customRecipes),
+    purchases: normalizePurchases(r.purchases, Array.isArray(r.checked) ? r.checked : []),
   };
 }
