@@ -77,6 +77,11 @@ export interface Person {
   presenceDays?: Record<MealType, boolean[]>;
   /** habitual fixed breakfast — never planned/varied by the optimizer */
   breakfast?: PersonBreakfast;
+  /** CR25: dishes this person actually accepts (recipe ids). With
+   *  acceptedOnly the optimizer may ONLY propose these (e.g. a child
+   *  who eats a short list); dislikes still apply on top. */
+  acceptedRecipeIds?: string[];
+  acceptedOnly?: boolean;
 }
 
 export interface InventoryItem {
@@ -182,6 +187,9 @@ export interface PlanSlot {
 
 export interface PlanSettings {
   objective: Objective;
+  /** CR25 weather (MET Norway): configurable location, Munich default. */
+  lat?: number;
+  lon?: number;
   budget: number | null;
   maxWeekdayMinutes: number;
   vegetarianDays: number;
@@ -310,6 +318,7 @@ export function profileKey(person: Person): string {
     [...person.diets].sort().join("+") || "standard",
     [...person.allergies].sort().join("+"),
     [...person.dislikes].map((d) => d.trim().toLowerCase()).sort().join("+"),
+    person.acceptedOnly ? "acc:" + [...(person.acceptedRecipeIds ?? [])].sort().join("+") : "",
   ].join("|");
 }
 
@@ -473,6 +482,9 @@ export function recipeAllowed(recipe: Recipe, persons: Person[]): boolean {
     if (tags.has("meat") && tags.has("dairy")) return false;
   }
   for (const p of persons) {
+    // CR25 accepted-only eater: hard constraint, swaps included.
+    if (p.acceptedOnly && p.acceptedRecipeIds?.length
+      && !p.acceptedRecipeIds.includes(recipe.id)) return false;
     for (const a of p.allergies) if (allergens.has(a)) return false;
     for (const d of p.dislikes) {
       if (recipe.ingredients.some((i) => tokenMatchesIngredient(d, i.id))) return false;
@@ -547,11 +559,207 @@ export interface GenerateInput {
   existing?: PlanSlot[]; // locked/skipped slots are preserved
   fixedMeals?: FixedMeal[]; // recurring habits, always respected
   today?: Date;
+  /** CR25 history: dishes cooked last week are avoided. */
+  avoidRecipeIds?: string[];
+  /** CR25 weather: max temp °C per plan day (0 Mon..6 Sun) from MET
+   *  Norway; null/absent = no weather influence, never invented. */
+  weatherByDay?: (number | null)[];
 }
 
 function daysUntil(dateIso: string, today: Date): number {
   const d = new Date(dateIso + "T12:00:00");
   return Math.round((d.getTime() - today.getTime()) / 86400000);
+}
+
+
+/* ---------------- CR25: inventory first ----------------
+ * Marco: "prima finisci tutto quello che abbiamo a casa, poi compriamo".
+ * Diagnosis of the old scoring: inventory only entered as a per-ingredient
+ * urgency bonus (balanced: max ~2.5 points per ingredient, long-life 0.25),
+ * with no quantities, no stock depletion during the week, and no penalty
+ * for buying what is already at home. Sharing (+11.5), the meat nudge
+ * (+15), randomness/affinity (~4.4) and the TheMealDB preference (+1.6)
+ * routinely outvoted it; salmon expiring tomorrow could be ignored.
+ * Now: stock lots with quantities and expiry urgency are consumed as the
+ * plan is built, coverage is the primary score, and buying uncovered
+ * ingredients is penalised. Staples are assumed at home and never bought. */
+
+/** Assumed always at home: never on the shopping list, shown as a
+ *  "check at home" note with the needed quantity instead. */
+export const STAPLE_IDS = new Set([
+  "spaghetti", "penne", "rice", "flour", "sugar", "garlic", "onion",
+  "butter", "olive_oil", "breadcrumbs", "soy_sauce", "mustard",
+  "curry_paste", "honey", "coffee", "tea",
+]);
+
+export type InventoryTag = "expiredCheck" | "useSoon" | "useThisWeek" | "staple" | "normal";
+
+/** Expiry tag for one inventory entry (CR25). Recently expired perishables
+ *  are priority but flagged "check first" — never silently planned as safe. */
+export function inventoryTag(item: InventoryItem, today = new Date()): InventoryTag {
+  const id = item.ingredientId || recipeIdForInventoryName(item.name) || "";
+  const days = daysUntil(item.expiresOn, today);
+  if (days < 0) return item.location === "fridge" ? "expiredCheck" : "useSoon";
+  if (STAPLE_IDS.has(id) || item.expiryBucket === "longLife") return "staple";
+  if (days <= 3) return "useSoon";
+  if (days <= 7) return "useThisWeek";
+  return "normal";
+}
+
+export interface StockLot {
+  itemId: string;
+  ingredientId: string;
+  name: string;
+  qty: number;       // base units (g/ml/pc)
+  remaining: number; // base units, mutated while planning
+  expiresOn: string;
+  days: number;      // days until expiry from `today`
+  location: Location;
+  tag: InventoryTag;
+}
+
+/** Resolve inventory entries to stock lots in base units. Free-text and
+ *  catalogue names map to recipe ingredients when they coincide; unit
+ *  mismatches that cannot be converted are reported as unmapped instead
+ *  of being silently dropped. */
+export function stockLots(
+  inventory: InventoryItem[], today = new Date(),
+): { lots: StockLot[]; unmapped: InventoryItem[] } {
+  const lots: StockLot[] = [];
+  const unmapped: InventoryItem[] = [];
+  for (const item of inventory) {
+    const id = item.ingredientId && ingredientById.has(item.ingredientId)
+      ? item.ingredientId
+      : recipeIdForInventoryName(item.name);
+    const def = id ? ingredientById.get(id) : undefined;
+    if (!id || !def) { unmapped.push(item); continue; }
+    const baseQty = item.unit === "pack"
+      ? item.qty * (item.packSize ?? def.packSize)
+      : item.unit === def.unit ? item.qty : 0;
+    if (!(baseQty > 0)) { unmapped.push(item); continue; }
+    lots.push({
+      itemId: item.id, ingredientId: id, name: item.name,
+      qty: baseQty, remaining: baseQty, expiresOn: item.expiresOn,
+      days: daysUntil(item.expiresOn, today), location: item.location,
+      tag: inventoryTag(item, today),
+    });
+  }
+  lots.sort((a, b) => a.days - b.days);
+  return { lots, unmapped };
+}
+
+/** How much using this lot now is worth: this week >> next >> long life.
+ *  Staples barely drive the menu (they are assumed present anyway). */
+function urgencyWeight(lot: StockLot): number {
+  if (STAPLE_IDS.has(lot.ingredientId)) return 0.12;
+  if (lot.days <= 3) return 3;
+  if (lot.days <= 7) return 2.2;
+  if (lot.days <= 14) return 1.2;
+  if (lot.days <= 30) return 0.7;
+  return 0.45;
+}
+
+const PASTA_IDS = new Set(["spaghetti", "penne"]);
+export function isPastaRecipe(recipe: Recipe): boolean {
+  return recipe.ingredients.some((i) => PASTA_IDS.has(i.id) && i.qty >= 50);
+}
+const NO_COOK_RE = /salad|wrap|sandwich|toast|roll|insalata|panino/i;
+export function isNoCookRecipe(recipe: Recipe): boolean {
+  return NO_COOK_RE.test(recipe.id) || NO_COOK_RE.test(recipe.names.en);
+}
+const HOT_DISH_RE = /soup|stew|curry|risotto|bake|quiche|chili|parmigiana|minestrone|zuppa|eintopf/i;
+const COLD_DISH_RE = /salad|wrap|sandwich|toast|roll|bowl|insalata/i;
+/** Fresh meat/fish: bought at the weekend shop, cooked by Tuesday. */
+const FRESH_PROTEIN_IDS = new Set([
+  "chicken_breast", "turkey_breast", "ground_beef",
+  "salmon_fillet", "cod_fillet", "shrimp",
+]);
+
+export interface InventoryCoverage {
+  /** % of the week's (non-staple) ingredient need covered from home,
+   *  weighted in pack equivalents so units are comparable. */
+  coveragePct: number;
+  coveragePctWithStaples: number;
+  entriesTotal: number;
+  entriesUsed: number;
+  entriesExhausted: number;
+  urgentTotal: number;   // expiring within 7 days (or expired)
+  urgentUsed: number;
+  /** Urgent entries the plan does not use: "da usare subito". */
+  toUseNow: { itemId: string; ingredientId: string; name: string; tag: InventoryTag; expiresOn: string }[];
+  /** Recently expired perishables: "da controllare" before use. */
+  toCheck: { itemId: string; ingredientId: string; name: string; expiresOn: string }[];
+  /** Entries still untouched after the week: "still to use". */
+  stillToUse: { itemId: string; ingredientId: string; name: string; expiresOn: string }[];
+  /** Buying an ingredient already sufficiently stocked (must stay 0). */
+  duplicateBuys: number;
+  /** Buying a top-up of something partially stocked. */
+  topUps: number;
+  shoppingItems: number;
+  stapleCheck: { ingredientId: string; needed: number; unit: "g" | "ml" | "pc" }[];
+}
+
+/** Measurable inventory-first outcome of a plan (CR25), shown in UI. */
+export function inventoryCoverage(
+  slots: PlanSlot[], persons: Person[], inventory: InventoryItem[],
+  fixedMeals: FixedMeal[] = [], today = new Date(),
+): InventoryCoverage {
+  const needed = computeNeeds(slots, persons, fixedMeals);
+  const { lots } = stockLots(inventory, today);
+  const byIngredient = new Map<string, StockLot[]>();
+  for (const lot of lots) {
+    byIngredient.set(lot.ingredientId, [...(byIngredient.get(lot.ingredientId) ?? []), lot]);
+  }
+  // Allocate needs FIFO by expiry, staples assumed covered at home.
+  let needEq = 0, coveredEq = 0, needEqAll = 0, coveredEqAll = 0;
+  let duplicateBuys = 0, topUps = 0, shoppingItems = 0;
+  const stapleCheck: InventoryCoverage["stapleCheck"] = [];
+  for (const [id, need] of needed) {
+    const def = ingredientById.get(id);
+    if (!def || need <= 0) continue;
+    const stock = (byIngredient.get(id) ?? []).reduce((a, l) => a + l.qty, 0);
+    let left = need;
+    for (const lot of byIngredient.get(id) ?? []) {
+      const take = Math.min(left, lot.remaining);
+      lot.remaining -= take;
+      left -= take;
+      if (left <= 0) break;
+    }
+    const covered = need - left;
+    needEqAll += need / def.packSize;
+    coveredEqAll += (STAPLE_IDS.has(id) ? need : covered) / def.packSize;
+    if (STAPLE_IDS.has(id)) {
+      stapleCheck.push({ ingredientId: id, needed: Math.round(need * 10) / 10, unit: def.unit });
+      continue;
+    }
+    needEq += need / def.packSize;
+    coveredEq += covered / def.packSize;
+    if (left > 0) {
+      shoppingItems++;
+      if (stock >= need) duplicateBuys++;
+      else if (stock > 0) topUps++;
+    }
+  }
+  const urgent = lots.filter((l) => l.days <= 7 && !STAPLE_IDS.has(l.ingredientId));
+  const used = (l: StockLot) => l.remaining < l.qty - 1e-9;
+  const brief = (l: StockLot) => ({
+    itemId: l.itemId, ingredientId: l.ingredientId, name: l.name,
+    tag: l.tag, expiresOn: l.expiresOn,
+  });
+  return {
+    coveragePct: needEq > 0 ? Math.round((100 * coveredEq) / needEq) : 100,
+    coveragePctWithStaples: needEqAll > 0 ? Math.round((100 * coveredEqAll) / needEqAll) : 100,
+    entriesTotal: lots.length,
+    entriesUsed: lots.filter(used).length,
+    entriesExhausted: lots.filter((l) => l.remaining <= 1e-9).length,
+    urgentTotal: urgent.length,
+    urgentUsed: urgent.filter(used).length,
+    toUseNow: urgent.filter((l) => !used(l) && l.tag !== "expiredCheck").map(brief),
+    toCheck: lots.filter((l) => l.tag === "expiredCheck").map(brief),
+    stillToUse: lots.filter((l) => !used(l) && l.days > 7).map(brief),
+    duplicateBuys, topUps, shoppingItems,
+    stapleCheck: stapleCheck.sort((a, b) => a.ingredientId.localeCompare(b.ingredientId)),
+  };
 }
 
 export function generatePlan(input: GenerateInput): PlanSlot[] {
@@ -560,13 +768,13 @@ export function generatePlan(input: GenerateInput): PlanSlot[] {
   const w = WEIGHTS[settings.objective];
   const vegDaySet = new Set([1, 3, 5, 0, 2, 4, 6].slice(0, settings.vegetarianDays));
 
-  const expiring = new Map<string, number>(); // ingredientId -> urgency 0..1
-  for (const item of inventory) {
-    if (!item.ingredientId) continue;
-    const d = daysUntil(item.expiresOn, today);
-    const urgency = d <= 0 ? 1 : d <= 2 ? 0.9 : d <= 5 ? 0.6 : d <= 10 ? 0.3 : 0.1;
-    expiring.set(item.ingredientId, Math.max(expiring.get(item.ingredientId) ?? 0, urgency));
+  const { lots: baseLots } = stockLots(inventory, today);
+  const expiring = new Map<string, number>(); // ingredientId -> urgency 0..1 (legacy reliefs)
+  for (const lot of baseLots) {
+    const urgency = lot.days <= 0 ? 1 : lot.days <= 2 ? 0.9 : lot.days <= 5 ? 0.6 : lot.days <= 10 ? 0.3 : 0.1;
+    expiring.set(lot.ingredientId, Math.max(expiring.get(lot.ingredientId) ?? 0, urgency));
   }
+  const avoid = new Set(input.avoidRecipeIds ?? []);
 
   const meals: MealType[] = settings.includeSnack
     ? ["breakfast", "lunch", "snack", "dinner"]
@@ -616,6 +824,76 @@ export function generatePlan(input: GenerateInput): PlanSlot[] {
     const cookedRecipes = new Map<string, number>();
     const lastLeftoverDay = new Map<string, number>();
     let totalScore = 0;
+    // CR25 stock, consumed as the week is built (FIFO by expiry).
+    const lots: StockLot[] = baseLots.map((l) => ({ ...l }));
+    const lotsByIngredient = new Map<string, StockLot[]>();
+    for (const lot of lots) {
+      lotsByIngredient.set(lot.ingredientId, [...(lotsByIngredient.get(lot.ingredientId) ?? []), lot]);
+    }
+    const usableLots = (id: string, day: number) =>
+      (lotsByIngredient.get(id) ?? []).filter((l) => l.remaining > 0 && l.days >= day - 1);
+    const deductStock = (id: string, qty: number, day: number) => {
+      let left = qty;
+      for (const lot of usableLots(id, day)) {
+        const take = Math.min(left, lot.remaining);
+        lot.remaining -= take;
+        left -= take;
+        if (left <= 0) break;
+      }
+    };
+    const deductRecipe = (r: Recipe, servings: number, day: number) => {
+      for (const i of r.ingredients) deductStock(i.id, i.qty * servings, day);
+    };
+    // Fixed breakfasts and fixed meals eat from stock first.
+    for (const person of persons) {
+      let mornings = 0;
+      for (let day = 0; day < 7; day++) if (isPresent(person, day, "breakfast")) mornings++;
+      for (const item of breakfastItems(person)) {
+        deductStock(item.ingredientId, item.qty * adultEquivalent(person.age) * mornings, 0);
+      }
+    }
+    for (const fixed of input.fixedMeals ?? []) {
+      const servings = servingsFor(persons, fixed.day, fixed.meal);
+      for (const item of fixedMealItems(fixed)) {
+        deductStock(item.ingredientId, item.qty * servings, fixed.day);
+      }
+    }
+    /** CR25 primary score: how much of this dish is already at home,
+     *  weighted by quantity covered and expiry urgency, minus a penalty
+     *  for the part that must be bought. */
+    const inventoryScore = (r: Recipe, servings: number, day: number): number => {
+      let impTotal = 0, coveredScore = 0, uncoveredImp = 0, exhaustBonus = 0;
+      const heroes = new Set(heroIngredients(r));
+      for (const i of r.ingredients) {
+        const need = i.qty * servings;
+        if (need <= 0) continue;
+        const imp = heroes.has(i.id) || BASE_INGREDIENTS.has(i.id) ? 1
+          : STAPLE_IDS.has(i.id) ? 0.25 : 0.6;
+        impTotal += imp;
+        let left = need, covered = 0, weighted = 0;
+        for (const lot of usableLots(i.id, day)) {
+          const take = Math.min(left, lot.remaining);
+          covered += take;
+          weighted += take * urgencyWeight(lot);
+          if (take > 0 && lot.remaining - take <= 1e-9 && lot.days <= 7
+            && !STAPLE_IDS.has(i.id)) exhaustBonus += 2;
+          left -= take;
+          if (left <= 0) break;
+        }
+        if (covered > 0) {
+          coveredScore += imp * (covered / need) * (0.5 + weighted / covered);
+        }
+        uncoveredImp += imp * (left / need);
+      }
+      if (!impTotal) return 0;
+      return 12 * (coveredScore / impTotal)
+        - 10 * (uncoveredImp / impTotal)
+        + Math.min(6, exhaustBonus);
+    };
+    // CR25 family rules tracked per group / week.
+    const groupPastaSlots = new Map<string, number>();
+    const groupDishSlots = new Map<string, Map<string, number>>();
+    let freshDinnerSlots = 0;
 
     const bump = (outer: Map<string, Map<string, number>>, key: string, id: string) => {
       const inner = outer.get(key) ?? new Map<string, number>();
@@ -624,6 +902,10 @@ export function generatePlan(input: GenerateInput): PlanSlot[] {
     };
     const noteUse = (groupKey: string, r: Recipe) => {
       bump(groupUsedRecipes, groupKey, r.id);
+      bump(groupDishSlots, groupKey, r.id);
+      if (isPastaRecipe(r)) {
+        groupPastaSlots.set(groupKey, (groupPastaSlots.get(groupKey) ?? 0) + 1);
+      }
       for (const i of r.ingredients) usedIngredients.set(i.id, (usedIngredients.get(i.id) ?? 0) + 1);
       for (const h of heroIngredients(r)) bump(groupHeroUse, groupKey, h);
       bump(groupProteinUse, groupKey, r.mainProtein);
@@ -665,6 +947,8 @@ export function generatePlan(input: GenerateInput): PlanSlot[] {
           }
           for (const v of slotVariants(keep, persons)) {
             if (!v.leftover) cookedRecipes.set(v.recipeId, (cookedRecipes.get(v.recipeId) ?? 0) + 1);
+            const r = allRecipes().find((x) => x.id === v.recipeId);
+            if (r) deductRecipe(r, variantServings(keep, v, persons), day);
           }
           if (meal === "lunch" || meal === "dinner") {
             todayCookedVariants.push({ variants: slotVariants(keep, persons), from: { day, meal } });
@@ -716,11 +1000,18 @@ export function generatePlan(input: GenerateInput): PlanSlot[] {
               // Adults rarely want the kids' leftover tomato rice.
               const fromKids = pick.v.personIds.every((id) =>
                 persons.find((p) => p.id === id)?.diets.includes("kid"));
-              const pTake = crossGroup && fromKids && !kidGroup
+              // CR25: lunch is leftovers (or no-cook) by default; the same
+              // main protein two dinners in a row is avoided.
+              const prevDinner = groupPrevDinner.get(gk);
+              const proteinRepeat = meal === "dinner" && prevDinner
+                && prevDinner.protein === pick.r.mainProtein;
+              const pTake = proteinRepeat ? 0.05
+                : crossGroup && fromKids && !kidGroup
                   && !ADULT_FAMILY_DISHES.has(pick.r.id) ? 0.2
-                : crossGroup ? 0.92
-                : settings.objective === "zeroWaste" ? 0.85
-                : 0.62;
+                : crossGroup ? 0.95
+                : meal === "lunch" ? 0.95
+                : settings.objective === "zeroWaste" ? 0.9
+                : 0.75;
               if (rand() < pTake) {
                 variants.push({
                   personIds: group.persons.map((p) => p.id),
@@ -729,6 +1020,7 @@ export function generatePlan(input: GenerateInput): PlanSlot[] {
                 });
                 chosenRecipes.push(pick.r);
                 noteUse(gk, pick.r);
+                deductRecipe(pick.r, groupServings(group), day);
                 totalScore += 16; // zero cooking beats a new preparation
                 leftoverCount++;
                 lastLeftoverDay.set(gk, day);
@@ -765,9 +1057,35 @@ export function generatePlan(input: GenerateInput): PlanSlot[] {
           const meatDinners = groupMeatDinners.get(gk) ?? 0;
           const prev = groupPrevDinner.get(gk);
           for (const r of candidates) {
-            // CR14: real TheMealDB recipes preferred when well mapped;
-            // local recipes remain for kids/fixed/fallback.
-            let score = (r.source === "themealdb" ? 1.6 : 0) + rand() * 2.4 + affinityFor(gk, r.id);
+            // CR25: inventory coverage is the primary criterion; local
+            // and TheMealDB recipes compete on what is at home.
+            let score = inventoryScore(r, groupServings(group), day)
+              + rand() * 2.4 + affinityFor(gk, r.id);
+            if (avoid.has(r.id)) score -= 20; // cooked last week
+            // CR25 lunch = leftovers or no-cook; fresh-cooked lunch is
+            // the exception, not the default.
+            if (meal === "lunch" && !isNoCookRecipe(r)) score -= 18;
+            // CR25 max 5 from-scratch dinner batches a week (+ fixed pizza).
+            if (meal === "dinner" && freshDinnerSlots >= 5
+              && !chosenRecipes.some((c) => c.id === r.id)) score -= 45;
+            // CR25 pasta max 3 slots/person/week, leftovers included.
+            if (isPastaRecipe(r) && (groupPastaSlots.get(gk) ?? 0) >= 3) score -= 60;
+            // Same dish never in 3+ slots for a group (batch+leftover = 2).
+            if ((groupDishSlots.get(gk)?.get(r.id) ?? 0) >= 2) score -= 60;
+            // Fresh meat/fish bought at the weekend: cooked by Tuesday,
+            // never Wed-Fri (freezer stock is exempt, it is not fresh).
+            if (day >= 2 && day <= 4 && r.ingredients.some((i) =>
+              FRESH_PROTEIN_IDS.has(i.id)
+              && !(lotsByIngredient.get(i.id) ?? []).some(
+                (l) => l.remaining > 0 && (l.location === "freezer" || l.days >= day - 1)))) score -= 35;
+            // Weather (MET Norway, when available): hot -> cold dishes,
+            // cold -> hot dishes. No data, no influence.
+            const temp = input.weatherByDay?.[day];
+            if (temp != null && (meal === "lunch" || meal === "dinner")) {
+              const label = r.id + " " + r.names.en;
+              if (temp >= 26) score += COLD_DISH_RE.test(label) ? 6 : HOT_DISH_RE.test(label) ? -6 : 0;
+              else if (temp <= 8) score += HOT_DISH_RE.test(label) ? 6 : COLD_DISH_RE.test(label) ? -4 : 0;
+            }
             // CR15 cook-less, worst case first: this dish was already
             // cooked this week for someone/some meal. Cooking it again
             // instead of sharing it then (or eating its leftovers) is
@@ -803,8 +1121,11 @@ export function generatePlan(input: GenerateInput): PlanSlot[] {
             for (const h of heroIngredients(r)) {
               const used = groupHeroUse.get(gk)?.get(h) ?? 0;
               if (used >= 2) {
+                // CR25: variety yields to using up stocked heroes.
                 const urgency = expiring.get(h) ?? 0;
-                const relief = settings.objective === "zeroWaste" ? 1 - urgency * 0.5 : 1;
+                const stocked = usableLots(h, day).length > 0;
+                const relief = stocked && urgency >= 0.6 ? 0.3
+                  : settings.objective === "zeroWaste" ? 1 - urgency * 0.5 : 1;
                 score -= (used - 1) * (used - 1) * 22 * relief;
               }
             }
@@ -812,7 +1133,7 @@ export function generatePlan(input: GenerateInput): PlanSlot[] {
             if (proteinUsed >= 3) score -= (proteinUsed - 2) * 3;
             const cuisineUsed = groupCuisineUse.get(gk)?.get(r.cuisine) ?? 0;
             if (cuisineUsed >= 4) score -= (cuisineUsed - 3) * 2;
-            if (prev && r.mainProtein === prev.protein && meal === "dinner") score -= 1.5;
+            if (prev && r.mainProtein === prev.protein && meal === "dinner") score -= 14;
             if (meal === "dinner" && dayProteinByGroup.get(gk) === r.mainProtein) score -= 3.5;
             if (prev && r.cuisine === prev.cuisine && meal === "dinner") score -= 0.8;
             void highProteinGroup; // no sourced protein data (CR24)
@@ -864,6 +1185,19 @@ export function generatePlan(input: GenerateInput): PlanSlot[] {
                 }
               }
               score += Math.min(3, shared.size) * 2.1;
+              // CR25 vegetarian swap on the same base: same sauce/rice/
+              // tray as the non-vegetarian dish, not a separate meal.
+              const vegSwap = chosenRecipes.some((c) => isVegetarian(c) !== isVegetarian(r));
+              if (vegSwap) {
+                const sharedAll = new Set<string>();
+                for (const c of chosenRecipes) {
+                  for (const i of r.ingredients) {
+                    if (!FRESH_PROTEIN_IDS.has(i.id)
+                      && c.ingredients.some((x) => x.id === i.id)) sharedAll.add(i.id);
+                  }
+                }
+                score += Math.min(12, sharedAll.size * 3);
+              }
               if (chosenRecipes.some((c) => c.cuisine === r.cuisine)) score += 0.4;
               // Same protein, different dish: still two pans — mild
               // penalty only, cook-less sharing already won above.
@@ -876,6 +1210,7 @@ export function generatePlan(input: GenerateInput): PlanSlot[] {
           variants.push({ personIds: group.persons.map((p) => p.id), recipeId: r.id });
           chosenRecipes.push(r);
           noteUse(gk, r);
+          deductRecipe(r, groupServings(group), day);
           totalScore += chosenScore;
           if (meal === "dinner") {
             groupPrevDinner.set(gk, { protein: r.mainProtein, cuisine: r.cuisine });
@@ -903,12 +1238,21 @@ export function generatePlan(input: GenerateInput): PlanSlot[] {
         for (const v of merged) {
           if (!v.leftover) cookedRecipes.set(v.recipeId, (cookedRecipes.get(v.recipeId) ?? 0) + 1);
         }
+        if (meal === "dinner" && merged.some((v) => !v.leftover)) freshDinnerSlots++;
+        // Cook-less at iteration level: each distinct fresh preparation
+        // costs, otherwise more variants always sum to a higher score.
+        totalScore -= 14 * new Set(merged.filter((v) => !v.leftover).map((v) => v.recipeId)).size;
         if (meal === "lunch" || meal === "dinner") {
           todayCookedVariants.push({ variants: merged, from: { day, meal } });
         }
       }
       prevDayVariants = todayCookedVariants;
       todayCookedVariants = [];
+    }
+    // CR25: an urgent lot left untouched all week is a failed plan.
+    for (const lot of lots) {
+      if (lot.days <= 7 && !STAPLE_IDS.has(lot.ingredientId)
+        && lot.remaining >= lot.qty - 1e-9) totalScore -= 12;
     }
     // CR24: budget cannot pressure the plan without real retailer prices.
 
@@ -934,12 +1278,10 @@ export function slotServings(slot: PlanSlot, persons: Person[]): number {
   return slot.servingsOverride ?? servingsFor(persons, slot.day, slot.meal);
 }
 
-export function buildShoppingList(
-  slots: PlanSlot[],
-  persons: Person[],
-  inventory: InventoryItem[],
-  fixedMeals: FixedMeal[] = [],
-): ShoppingItem[] {
+/** Total ingredient need of the week (recipes + fixed breakfasts/meals). */
+export function computeNeeds(
+  slots: PlanSlot[], persons: Person[], fixedMeals: FixedMeal[] = [],
+): Map<string, number> {
   const needed = new Map<string, number>();
   const addNeed = (id: string, qty: number) => {
     if (qty > 0 && ingredientById.has(id)) needed.set(id, (needed.get(id) ?? 0) + qty);
@@ -987,20 +1329,37 @@ export function buildShoppingList(
       }
     }
   }
+  return needed;
+}
+
+/** Staples needed this week: assumed at home, never bought (CR25) —
+ *  shown as a "check at home" note with quantities. */
+export function stapleNeeds(
+  slots: PlanSlot[], persons: Person[], fixedMeals: FixedMeal[] = [],
+): { ingredientId: string; needed: number; unit: "g" | "ml" | "pc" }[] {
+  return [...computeNeeds(slots, persons, fixedMeals).entries()]
+    .filter(([id]) => STAPLE_IDS.has(id))
+    .map(([ingredientId, needed]) => ({
+      ingredientId, needed: Math.round(needed * 10) / 10,
+      unit: ingredientById.get(ingredientId)!.unit,
+    }))
+    .sort((a, b) => a.ingredientId.localeCompare(b.ingredientId));
+}
+
+export function buildShoppingList(
+  slots: PlanSlot[],
+  persons: Person[],
+  inventory: InventoryItem[],
+  fixedMeals: FixedMeal[] = [],
+): ShoppingItem[] {
+  const needed = computeNeeds(slots, persons, fixedMeals);
   const stock = new Map<string, number>();
-  for (const item of inventory) {
-    const id = item.ingredientId && ingredientById.has(item.ingredientId)
-      ? item.ingredientId
-      : recipeIdForInventoryName(item.name);
-    if (!id) continue;
-    const def = ingredientById.get(id)!;
-    const baseQty = item.unit === "pack"
-      ? item.qty * (item.packSize ?? def.packSize)
-      : item.unit === def.unit ? item.qty : 0;
-    if (baseQty > 0) stock.set(id, (stock.get(id) ?? 0) + baseQty);
+  for (const lot of stockLots(inventory).lots) {
+    stock.set(lot.ingredientId, (stock.get(lot.ingredientId) ?? 0) + lot.qty);
   }
   const items: ShoppingItem[] = [];
   for (const [ingredientId, need] of needed) {
+    if (STAPLE_IDS.has(ingredientId)) continue; // assumed at home (CR25)
     const def = ingredientById.get(ingredientId);
     if (!def) continue;
     const fromInventory = Math.min(need, stock.get(ingredientId) ?? 0);
@@ -1155,6 +1514,7 @@ export function alternativesFor(
   settings: PlanSettings,
   limit = 4,
   personIds?: string[],
+  inventory: InventoryItem[] = [],
 ): { recipe: Recipe }[] {
   void settings; // no sourced cost/kcal/time to rank swaps by (CR24)
   const group = personIds?.length
@@ -1173,6 +1533,9 @@ export function alternativesFor(
     .map((recipe) => ({
       recipe,
       score:
+        // CR25 swaps also prefer what is already at home.
+        recipe.ingredients.filter((i) =>
+          stockLots(inventory).lots.some((l) => l.ingredientId === i.id)).length * 2 +
         (group.some((p) => p.diets.includes("lowMeat")) && hasMeat(recipe) ? -2.5 : 0) +
         (recipe.fastFood ? (slot.meal === "dinner" ? -8 : -2) : 0) +
         (group.length && group.every((p) => p.diets.length === 0) && hasMeat(recipe) ? 0.7 : 0) +

@@ -83,15 +83,15 @@ describe("CR9 — editable at-home inventory", () => {
       skipped: false, servingsOverride: null, leftover: false,
     }];
     const spaghetti = item({
-      id: "sp", ingredientId: "spaghetti", name: "Spaghetti",
-      qty: 500, unit: "g", location: "pantry", expiresOn: "2027-06-01",
+      id: "sp", ingredientId: "chicken_breast", name: "Chicken breast",
+      qty: 500, unit: "g", location: "fridge", expiresOn: "2027-06-01",
     });
     const before = buildShoppingList(slots, demo.persons, [spaghetti])
-      .find((i) => i.ingredientId === "spaghetti")!;
+      .find((i) => i.ingredientId === "chicken_breast")!;
     expect(before.fromInventory).toBeGreaterThan(0);
     const edited = applyInventoryEdit([spaghetti], "sp", { qty: 50 }).inventory;
     const after = buildShoppingList(slots, demo.persons, edited)
-      .find((i) => i.ingredientId === "spaghetti")!;
+      .find((i) => i.ingredientId === "chicken_breast")!;
     expect(after.fromInventory).toBe(50);
     expect(after.toBuy).toBeGreaterThan(before.toBuy);
   });

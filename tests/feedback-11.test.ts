@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  MAX_PREPARATIONS, alternativesFor, buildShoppingList, generatePlan,
+  MAX_PREPARATIONS, alternativesFor, buildShoppingList, generatePlan, stapleNeeds,
   groupPersons, hasMeat, planNeedsVariantMigration, sharedBaseIngredients,
   slotVariants, type Person, type PlanSlot,
 } from "../src/lib/core";
@@ -130,10 +130,10 @@ describe("CR11 — a dish per diet-profile group, not one compromise", () => {
     const list = buildShoppingList([slot], family, [
       { id: "s", ingredientId: "spaghetti", name: "Spaghetti", qty: 100, unit: "g", location: "pantry", expiresOn: "2027-06-01" },
     ]);
-    const spaghetti = list.find((i) => i.ingredientId === "spaghetti")!;
+    // CR25: spaghetti is a staple (check-at-home, never bought);
     // 85 (standard) + 85 (low-meat) + 90×(0.85+0.7) (kids, age-scaled)
-    expect(spaghetti.needed).toBe(309.5);
-    expect(spaghetti.fromInventory).toBe(100);
+    expect(list.find((i) => i.ingredientId === "spaghetti")).toBeUndefined();
+    expect(stapleNeeds([slot], family).find((i) => i.ingredientId === "spaghetti")!.needed).toBe(309.5);
     // beef only for the standard adult's portion, lentils only low-meat
     expect(list.find((i) => i.ingredientId === "ground_beef")!.needed).toBe(120);
     expect(list.find((i) => i.ingredientId === "lentils_red")!.needed).toBe(70);

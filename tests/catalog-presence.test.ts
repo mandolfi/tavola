@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  buildShoppingList, expandPresence, generatePlan, presencePattern,
+  buildShoppingList, expandPresence, stapleNeeds, generatePlan, presencePattern,
   servingsFor, type Person, type PlanSlot,
 } from "../src/lib/core";
 import {
@@ -137,9 +137,9 @@ describe("state migration + inventory compatibility", () => {
       // catalogue-only item: sits in inventory, breaks nothing
       { id: "c", ingredientId: "skyr", name: "Skyr", qty: 500, unit: "g", location: "fridge", expiresOn: "2027-01-03" },
     ]);
-    const spaghetti = list.find((i) => i.ingredientId === "spaghetti")!;
-    expect(spaghetti.fromInventory).toBe(170);
-    expect(spaghetti.packs).toBe(0);
+    // CR25: spaghetti is a staple — assumed at home, never bought.
+    expect(list.find((i) => i.ingredientId === "spaghetti")).toBeUndefined();
+    expect(stapleNeeds(slots, demo.persons).find((i) => i.ingredientId === "spaghetti")!.needed).toBe(170);
     const beef = list.find((i) => i.ingredientId === "ground_beef")!;
     expect(beef.fromInventory).toBe(240);
     expect(beef.packs).toBe(0);
