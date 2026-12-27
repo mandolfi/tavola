@@ -7,12 +7,12 @@ import {
   applyInventoryEdit, buildShoppingList, compareRetailers, inventoryDisplayOrder,
   expandPresence, generatePlan, normalizePerson, planNeedsVariantMigration,
   planTotals, presencePattern, presentPersons, servingsFor, sharedBaseIngredients,
-  slotVariants, variantServings,
+  recipeById, setExtraRecipes, slotVariants, variantServings,
   type BreakfastPreset, type Diet, type FixedItem, type FixedMeal,
   type FixedMealPreset, type InventoryItem, type Locale, type MealType, type Objective,
   type MealVariant, type Person, type PlanSlot, type RetailerId, type ShoppingItem,
 } from "@/lib/core";
-import { RECIPES, ingredientById } from "@/lib/recipes";
+import { ingredientById, type Recipe } from "@/lib/recipes";
 import { demoState, emptyState, normalizeState, type HouseholdState } from "@/lib/state";
 import {
   CATALOG, CATALOG_CATEGORIES, EXPIRY_BUCKETS, bucketForDate, catalogById,
@@ -22,6 +22,7 @@ import {
 } from "@/lib/catalog";
 import { t, type DictKey } from "@/lib/i18n";
 import { authClient } from "@/lib/auth/client";
+import LanguageSwitcher, { rememberLocale } from "./LanguageSwitcher";
 import { SHOP_URLS } from "@/lib/retailers";
 
 const OBJECTIVES: Objective[] = ["zeroWaste", "lowCost", "lowCal", "balanced", "quick"];
@@ -68,7 +69,30 @@ const variantNames = (variant: MealVariant, persons: Person[]) =>
 
 export default function TavolaApp({ locale, authConfigured }: { locale: Locale; authConfigured: boolean }) {
   const router = useRouter();
+  useEffect(() => { rememberLocale(locale); }, [locale]);
+  const [externalTick, setExternalTick] = useState(0);
   const [state, setState] = useState<HouseholdState | null>(null);
+  useEffect(() => {
+    if (state?.externalRecipes?.length) setExtraRecipes(state.externalRecipes);
+  }, [state?.externalRecipes]);
+  useEffect(() => {
+    let cancelled = false;
+    fetch("/api/recipes/themealdb")
+      .then((r) => r.json())
+      .then((data: { recipes?: Recipe[] }) => {
+        if (cancelled || !data.recipes?.length) return;
+        setExtraRecipes(data.recipes);
+        setExternalTick((x) => x + 1);
+        setState((prev) => {
+          if (!prev) return prev;
+          const next = { ...prev, externalRecipes: data.recipes };
+          localStorage.setItem("tavola-state-v1", JSON.stringify(next));
+          return next;
+        });
+      })
+      .catch(() => { /* local catalogue fallback */ });
+    return () => { cancelled = true; };
+  }, []);
   const [tab, setTab] = useState<Tab>("week");
   const [selected, setSelected] = useState<PlanSlot | null>(null);
   const syncTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -118,7 +142,9 @@ export default function TavolaApp({ locale, authConfigured }: { locale: Locale; 
       persons: state.persons, inventory: state.inventory, settings: state.settings,
       existing: state.slots, fixedMeals: state.fixedMeals,
     });
-  }, [state]);
+    // externalTick: recompute when TheMealDB recipes arrive
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [state, externalTick]);
 
   useEffect(() => {
     if (state && state.onboarded
@@ -285,13 +311,16 @@ export default function TavolaApp({ locale, authConfigured }: { locale: Locale; 
                       ) : (
                         <span className="mt-0.5 block space-y-1">
                           {variants.map((variant) => {
-                            const recipe = RECIPES.find((r) => r.id === variant.recipeId);
+                            const recipe = recipeById(variant.recipeId);
                             return (
                               <span key={variant.personIds.join("-")} className="block text-sm leading-snug">
                                 {variants.length > 1 && (
                                   <span className="font-bold text-deepgreen">{variantNames(variant, state.persons)}: </span>
                                 )}
                                 <span className="font-semibold">{recipe?.names[locale] ?? "—"}</span>
+                                {recipe?.source === "themealdb" && (
+                                  <span className="ml-1 rounded-full bg-olive/15 px-1.5 py-0.5 text-[10px] font-bold text-olive">TheMealDB</span>
+                                )}
                                 {variant.leftover ? ` · ${t(locale, "meal.leftover")}` : ""}
                               </span>
                             );
@@ -436,7 +465,7 @@ function MealDetail({ locale, slot, state, onClose, patchSlot }: {
                   : slot.skipped ? t(locale, "meal.out")
                   : variants.length > 1
                     ? t(locale, "meal.preparations", { n: new Set(variants.map((v) => v.recipeId)).size })
-                    : RECIPES.find((r) => r.id === variants[0]?.recipeId)?.names[locale]}
+                    : recipeById(variants[0]?.recipeId)?.names[locale]}
             </h2>
             {(slot.fixedBreakfast || slot.fixedMealId) && (
               <p className="mt-1 font-semibold text-olive">{t(locale, "fixed.badge")}</p>
@@ -470,7 +499,7 @@ function MealDetail({ locale, slot, state, onClose, patchSlot }: {
         )}
 
         {!slot.skipped && variants.map((variant) => {
-          const recipe = RECIPES.find((r) => r.id === variant.recipeId);
+          const recipe = recipeById(variant.recipeId);
           if (!recipe) return null;
           const vServings = variantServings(slot, variant, state.persons);
           const names = variantNames(variant, state.persons);
@@ -486,7 +515,28 @@ function MealDetail({ locale, slot, state, onClose, patchSlot }: {
               <p className="text-sm text-ink/60">
                 {variant.leftover ? 0 : recipe.minutes} {t(locale, "meal.minutes")} · {recipe.kcal} kcal · {recipe.protein}g protein
                 {" · "}{vServings} {t(locale, "meal.servings")}
+                {recipe.estimated ? ` · ${t(locale, "recipe.estimated")}` : ""}
               </p>
+              {recipe.source === "themealdb" && (
+                <div className="mt-3">
+                  {recipe.photoUrl && (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img src={recipe.photoUrl} alt={recipe.names[locale]}
+                      className="h-44 w-full rounded-2xl object-cover" loading="lazy"
+                      onError={(e) => { e.currentTarget.style.display = "none"; }} />
+                  )}
+                  <p className="mt-2 flex flex-wrap items-center gap-2 text-sm">
+                    <span className="chip chip-on">TheMealDB</span>
+                    <span className="text-ink/65">{t(locale, "recipe.source")}</span>
+                    {recipe.sourceUrl && (
+                      <a className="font-semibold text-terracotta underline"
+                        href={recipe.sourceUrl} target="_blank" rel="noreferrer">
+                        {t(locale, "recipe.original")} ↗
+                      </a>
+                    )}
+                  </p>
+                </div>
+              )}
               <h4 className="mt-4 font-semibold text-deepgreen">{t(locale, "meal.ingredients")}</h4>
               <ul className="mt-2 space-y-1 text-sm">
                 {recipe.ingredients.map((ing) => {
@@ -499,6 +549,14 @@ function MealDetail({ locale, slot, state, onClose, patchSlot }: {
                   );
                 })}
               </ul>
+              {!!recipe.unmappedIngredients?.length && (
+                <>
+                  <h4 className="mt-4 font-semibold text-deepgreen">{t(locale, "recipe.unmapped")}</h4>
+                  <ul className="mt-2 space-y-1 text-sm text-ink/75">
+                    {recipe.unmappedIngredients.map((u) => <li key={u}>· {u}</li>)}
+                  </ul>
+                </>
+              )}
               <h4 className="mt-4 font-semibold text-deepgreen">{t(locale, "meal.steps")}</h4>
               <ol className="mt-2 list-decimal space-y-1 pl-5 text-sm text-ink/80">
                 {recipe.steps[locale].map((s) => <li key={s}>{s}</li>)}
@@ -1584,11 +1642,7 @@ function AccountTab({ locale, state, update, authConfigured, onSignOut }: {
         {!authConfigured && ` · ${t(locale, "app.demoBadge")}`}
       </p>
       <h2 className="label mt-6">{t(locale, "account.language")}</h2>
-      <div className="flex gap-2">
-        {(["en", "it", "de"] as Locale[]).map((l) => (
-          <Link key={l} href={`/${l}/app`} className={`chip ${l === locale ? "chip-on" : ""}`}>{l.toUpperCase()}</Link>
-        ))}
-      </div>
+      <LanguageSwitcher locale={locale} path="/app" variant="chips" />
       <div className="mt-8 flex flex-col gap-3">
         <button className="btn-ghost" onClick={() => {
           const blob = new Blob([JSON.stringify(state, null, 2)], { type: "application/json" });
@@ -1605,7 +1659,8 @@ function AccountTab({ locale, state, update, authConfigured, onSignOut }: {
             update(() => emptyState());
           }}>{t(locale, "account.delete")}</button>
       </div>
-      <p className="mt-6 flex gap-4 text-sm font-semibold text-deepgreen">
+      <p className="mt-6 text-sm text-ink/60">{t(locale, "account.credits")}</p>
+      <p className="mt-3 flex gap-4 text-sm font-semibold text-deepgreen">
         <Link href={`/${locale}/privacy`}>{t(locale, "footer.privacy")}</Link>
         <Link href={`/${locale}/terms`}>{t(locale, "footer.terms")}</Link>
       </p>
