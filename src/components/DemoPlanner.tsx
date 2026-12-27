@@ -1,6 +1,6 @@
 "use client";
 import { useMemo, useState } from "react";
-import { generatePlan, planTotals, sharedBaseIngredients, slotVariants, type Locale, type Objective } from "@/lib/core";
+import { generatePlan, objectiveAvailable, planTotals, sharedBaseIngredients, slotVariants, type Locale, type Objective } from "@/lib/core";
 import { RECIPES, ingredientById } from "@/lib/recipes";
 import { demoState } from "@/lib/state";
 import { t, type DictKey } from "@/lib/i18n";
@@ -27,8 +27,9 @@ export default function DemoPlanner({ locale }: { locale: Locale }) {
       <p className="mt-2 max-w-2xl text-ink/75">{t(locale, "demo.sub")}</p>
       <div className="mt-5 flex flex-wrap gap-2" role="group" aria-label={t(locale, "demo.title")}>
         {OBJECTIVES.map((o) => (
-          <button key={o} onClick={() => setObjective(o)}
-            className={`chip ${objective === o ? "chip-on" : ""}`} aria-pressed={objective === o}>
+          <button key={o} onClick={() => setObjective(o)} disabled={!objectiveAvailable(o)}
+            title={!objectiveAvailable(o) ? t(locale, "objective.unavailable") : undefined}
+            className={`chip ${objective === o ? "chip-on" : ""} disabled:cursor-not-allowed disabled:opacity-45`} aria-pressed={objective === o}>
             {t(locale, `objective.${o}` as DictKey)}
           </button>
         ))}
@@ -36,11 +37,11 @@ export default function DemoPlanner({ locale }: { locale: Locale }) {
       <div className="mt-6 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <div className="rounded-2xl bg-parchment p-4">
           <div className="text-sm text-ink/60">{t(locale, "demo.total")}</div>
-          <div className="font-display text-3xl text-terracotta" data-testid="demo-total">€{totals.estCost.toFixed(2)}</div>
+          <div className="font-display text-3xl text-terracotta" data-testid="demo-total">{totals.preparations}</div>
         </div>
         <div className="rounded-2xl bg-parchment p-4">
           <div className="text-sm text-ink/60">{t(locale, "demo.kcal")}</div>
-          <div className="font-display text-3xl text-deepgreen" data-testid="demo-kcal">{totals.avgKcalPerPersonDay}</div>
+          <div className="font-display text-3xl text-deepgreen" data-testid="demo-kcal">{totals.vegetarianDinners}</div>
         </div>
         <div className="rounded-2xl bg-parchment p-4">
           <div className="text-sm text-ink/60">{t(locale, "demo.leftovers")}</div>
@@ -92,7 +93,7 @@ export default function DemoPlanner({ locale }: { locale: Locale }) {
           </div>
         ))}
       </div>
-      <p className="mt-4 text-sm text-ink/55">{t(locale, "demo.estimated")}</p>
+      <p className="mt-4 text-sm text-ink/55">{t(locale, "demo.estimated")} {t(locale, "objective.unavailable")}</p>
     </div>
   );
 }

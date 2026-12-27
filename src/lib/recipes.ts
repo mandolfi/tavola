@@ -1,6 +1,7 @@
 // Tavola — curated recipe & ingredient catalogue.
-// Quantities are per adult-equivalent portion. Prices are realistic German
-// supermarket estimates in EUR per pack; packSize is in the same unit as qty.
+// Quantities are a local planning assumption per adult-equivalent portion
+// (CR24: declared, editable via servings; not a sourced nutrition claim).
+// No prices live here: retailer prices only come from a connected shop.
 
 export type Locale = 'en' | 'it' | 'de';
 
@@ -9,7 +10,6 @@ export interface IngredientDef {
   names: Record<Locale, string>;
   unit: 'g' | 'ml' | 'pc';
   packSize: number;
-  packPrice: number;
   category:
     | 'produce'
     | 'bakery'
@@ -27,9 +27,10 @@ export interface Recipe {
   id: string;
   names: Record<Locale, string>;
   mealTypes: ('breakfast' | 'lunch' | 'dinner' | 'snack')[];
-  minutes: number;
-  kcal: number;
-  protein: number;
+  /** Only when a real source declares them; local/TheMealDB: null (CR24). */
+  minutes: number | null;
+  kcal: number | null;
+  protein: number | null;
   mainProtein: string;
   cuisine: string;
   ingredients: { id: string; qty: number }[];
@@ -43,8 +44,8 @@ export interface Recipe {
   unmappedIngredients?: string[];
   /** Tags from unmapped ingredient names (diet safety), e.g. meat/gluten. */
   extraTags?: string[];
-  /** minutes/kcal are estimates for external recipes. */
-  estimated?: boolean;
+  /** How per-serving quantities were derived; UI must declare assumptions. */
+  quantityBasis?: "local-assumption" | "themealdb-4-servings-assumption";
   /** Sandwich/burger-style dish: lunch material, penalised at dinner. */
   fastFood?: boolean;
 }
@@ -59,7 +60,7 @@ const ing = (
   de: string,
   unit: IngredientDef['unit'],
   packSize: number,
-  packPrice: number,
+  _legacyPackPrice: number,
   category: IngredientDef['category'],
   allergens: string[] = [],
   tags: string[] = [],
@@ -68,7 +69,6 @@ const ing = (
   names: { en, it, de },
   unit,
   packSize,
-  packPrice,
   category,
   allergens,
   tags,
@@ -80,9 +80,9 @@ const rec = (
   it: string,
   de: string,
   mealTypes: Recipe['mealTypes'],
-  minutes: number,
-  kcal: number,
-  protein: number,
+  _legacyMinutes: number,
+  _legacyKcal: number,
+  _legacyProtein: number,
   mainProtein: string,
   cuisine: string,
   ingredients: [string, number][],
@@ -95,9 +95,10 @@ const rec = (
   id,
   names: { en, it, de },
   mealTypes,
-  minutes,
-  kcal,
-  protein,
+  minutes: null,
+  kcal: null,
+  protein: null,
+  quantityBasis: "local-assumption",
   mainProtein,
   cuisine,
   ingredients: ingredients.map(([ingId, qty]) => ({ id: ingId, qty })),

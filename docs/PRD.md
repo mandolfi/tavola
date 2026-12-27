@@ -1,5 +1,15 @@
 # Tavola — PRD (implemented spec, v0.1 local build)
 
+> **Superseded in part by CR18–24 (2026-12-27, docs/feedback-2026-12-27.md):**
+> no invented estimates anywhere. Estimated pack prices, retailer factors,
+> delivery fees, minimum orders, kcal/protein/minutes and estimated cart
+> totals described below were removed. Prices/totals come only from a real
+> connected shop (Picnic account via the unofficial `picnic-api` library;
+> Knuspr MCP needs OAuth, verified 401 without it; REWE public endpoints
+> return no prices). Low-cost/low-calorie/quick objectives are disabled
+> until sourced data exists. Quantities are declared planning assumptions.
+
+
 Date: 2026-12-27. Status: complete local build, not yet deployed.
 Stack: Next.js App Router + TypeScript + Tailwind; Neon Postgres +
 Neon Auth ready via env; demo mode when auth env is absent.

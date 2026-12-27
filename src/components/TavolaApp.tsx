@@ -4,13 +4,14 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
   ALL_INGREDIENTS, BREAKFAST_PRESETS, FIXED_MEAL_PRESETS, MEALS, alternativesFor,
-  applyInventoryEdit, buildShoppingList, compareRetailers, inventoryDisplayOrder,
-  expandPresence, generatePlan, normalizePerson, planNeedsVariantMigration,
+  applyInventoryEdit, buildShoppingList, inventoryDisplayOrder,
+  expandPresence, generatePlan, normalizePerson, objectiveAvailable,
+  planNeedsRepair, planNeedsVariantMigration,
   planTotals, presencePattern, presentPersons, servingsFor, sharedBaseIngredients,
   recipeById, setExtraRecipes, slotVariants, variantServings,
   type BreakfastPreset, type Diet, type FixedItem, type FixedMeal,
   type FixedMealPreset, type InventoryItem, type Locale, type MealType, type Objective,
-  type MealVariant, type Person, type PlanSlot, type RetailerId, type ShoppingItem,
+  type MealVariant, type Person, type PlanSlot, type ShoppingItem,
 } from "@/lib/core";
 import { ingredientById, type Recipe } from "@/lib/recipes";
 import { demoState, emptyState, normalizeState, type HouseholdState } from "@/lib/state";
@@ -157,7 +158,8 @@ export default function TavolaApp({ locale, authConfigured }: { locale: Locale; 
 
   useEffect(() => {
     if (state && state.onboarded
-      && (!state.slots.length || planNeedsVariantMigration(state.slots, state.persons))) {
+      && (!state.slots.length || planNeedsVariantMigration(state.slots, state.persons)
+        || planNeedsRepair(state.slots, state.fixedMeals))) {
       update((s) => ({ ...s, slots: generatePlan({
         persons: s.persons, inventory: s.inventory, settings: s.settings,
         existing: s.slots, fixedMeals: s.fixedMeals,
@@ -177,10 +179,14 @@ export default function TavolaApp({ locale, authConfigured }: { locale: Locale; 
     }));
 
   const patchSlot = (target: PlanSlot, patch: Partial<PlanSlot>) =>
-    update((s) => ({
-      ...s, accepted: false,
-      slots: s.slots.map((x) => (x.day === target.day && x.meal === target.meal ? { ...x, ...patch } : x)),
-    }));
+    update((s) => {
+      // CR18: a fixed meal slot cannot be swapped/skipped/unlocked.
+      if (s.fixedMeals.some((f) => f.day === target.day && f.meal === target.meal)) return s;
+      return {
+        ...s, accepted: false,
+        slots: s.slots.map((x) => (x.day === target.day && x.meal === target.meal ? { ...x, ...patch } : x)),
+      };
+    });
 
   if (!state.onboarded) {
     return <Onboarding locale={locale} state={state} update={update} authConfigured={authConfigured} />;
@@ -219,21 +225,16 @@ export default function TavolaApp({ locale, authConfigured }: { locale: Locale; 
             <div className="mt-3 flex flex-wrap gap-2">
               {OBJECTIVES.map((o) => (
                 <button key={o} aria-pressed={state.settings.objective === o}
-                  className={`chip ${state.settings.objective === o ? "chip-on" : ""}`}
+                  disabled={!objectiveAvailable(o)}
+                  title={!objectiveAvailable(o) ? t(locale, "objective.unavailable") : undefined}
+                  className={`chip ${state.settings.objective === o ? "chip-on" : ""} disabled:cursor-not-allowed disabled:opacity-45`}
                   onClick={() => regenerate({ ...state.settings, objective: o, seed: state.settings.seed + 1 })}>
                   {t(locale, `objective.${o}` as DictKey)}
                 </button>
               ))}
             </div>
-            <div className="mt-5 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-              <label className="text-sm font-semibold text-deepgreen">{t(locale, "week.budget")}
-                <input type="number" min={0} className="input mt-1" value={state.settings.budget ?? ""}
-                  onChange={(e) => update((s) => ({ ...s, settings: { ...s.settings, budget: e.target.value ? Number(e.target.value) : null } }))} />
-              </label>
-              <div className="text-sm font-semibold text-deepgreen">{t(locale, "week.maxMinutes")}
-                <div className="mt-1"><Stepper label={t(locale, "week.maxMinutes")} value={state.settings.maxWeekdayMinutes} min={10} max={120} step={5}
-                  onChange={(v) => update((s) => ({ ...s, settings: { ...s.settings, maxWeekdayMinutes: v } }))} /></div>
-              </div>
+            <p className="mt-3 text-sm text-ink/65">{t(locale, "objective.unavailable")}</p>
+            <div className="mt-5 grid gap-4 sm:grid-cols-2">
               <div className="text-sm font-semibold text-deepgreen">{t(locale, "week.vegDays")}
                 <div className="mt-1"><Stepper label={t(locale, "week.vegDays")} value={state.settings.vegetarianDays} min={0} max={7}
                   onChange={(v) => update((s) => ({ ...s, settings: { ...s.settings, vegetarianDays: v } }))} /></div>
@@ -254,23 +255,19 @@ export default function TavolaApp({ locale, authConfigured }: { locale: Locale; 
             </div>
             <div className="mt-5 grid gap-3 sm:grid-cols-3">
               <div className="rounded-2xl bg-parchment p-4">
-                <div className="text-sm text-ink/60">{t(locale, "week.estCost")}</div>
-                <div className="font-display text-3xl text-terracotta">€{totals.estCost.toFixed(2)}</div>
-                {state.settings.budget && totals.estCost > state.settings.budget && (
-                  <div className="text-sm font-semibold text-red-700">
-                    {t(locale, "week.overBudget", { amount: `€${(totals.estCost - state.settings.budget).toFixed(2)}` })}
-                  </div>
-                )}
+                <div className="text-sm text-ink/60">{t(locale, "week.preparationsCard")}</div>
+                <div className="font-display text-3xl text-terracotta">{totals.preparations}</div>
               </div>
               <div className="rounded-2xl bg-parchment p-4">
-                <div className="text-sm text-ink/60">{t(locale, "week.kcal")}</div>
-                <div className="font-display text-3xl text-deepgreen">{totals.avgKcalPerPersonDay}</div>
+                <div className="text-sm text-ink/60">{t(locale, "week.vegetarianCard")}</div>
+                <div className="font-display text-3xl text-deepgreen">{totals.vegetarianDinners}</div>
               </div>
               <div className="rounded-2xl bg-parchment p-4">
-                <div className="text-sm text-ink/60">{t(locale, "week.cooking")}</div>
-                <div className="font-display text-3xl text-deepgreen">{Math.floor(totals.totalMinutes / 60)}h {totals.totalMinutes % 60}m</div>
+                <div className="text-sm text-ink/60">{t(locale, "demo.leftovers")}</div>
+                <div className="font-display text-3xl text-deepgreen">{totals.leftoverMeals}</div>
               </div>
             </div>
+            <p className="mt-3 text-sm text-ink/65">{t(locale, "week.noInvented")}</p>
             <div className="mt-4 rounded-2xl bg-white p-4 ring-1 ring-sand">
               <h2 className="font-semibold text-deepgreen">{t(locale, "week.why")}</h2>
               <ul className="mt-2 list-disc space-y-1 pl-5 text-sm text-ink/75">
@@ -508,7 +505,7 @@ function MealDetail({ locale, slot, state, onClose, patchSlot }: {
         </div>
         )}
 
-        {!slot.skipped && variants.map((variant) => {
+        {!slot.skipped && !slot.fixedMealId && !slot.fixedBreakfast && variants.map((variant) => {
           const recipe = recipeById(variant.recipeId);
           if (!recipe) return null;
           const vServings = variantServings(slot, variant, state.persons);
@@ -523,9 +520,13 @@ function MealDetail({ locale, slot, state, onClose, patchSlot }: {
                 {variant.leftover ? ` · ${leftoverLabel(locale, variant)}` : ""}
               </h3>
               <p className="text-sm text-ink/60">
-                {variant.leftover ? 0 : recipe.minutes} {t(locale, "meal.minutes")} · {recipe.kcal} kcal · {recipe.protein}g protein
-                {" · "}{vServings} {t(locale, "meal.servings")}
-                {recipe.estimated ? ` · ${t(locale, "recipe.estimated")}` : ""}
+                {vServings} {t(locale, "meal.servings")} · {t(locale, "recipe.noNutrition")}
+              </p>
+              <p className="text-sm text-ink/60">
+                {t(locale, "recipe.quantityAssumption", {
+                  basis: t(locale, recipe.quantityBasis === "themealdb-4-servings-assumption"
+                    ? "recipe.basisMealDb" : "recipe.basisLocal"),
+                })}
               </p>
               {recipe.source === "themealdb" && (
                 <div className="mt-3">
@@ -584,15 +585,12 @@ function MealDetail({ locale, slot, state, onClose, patchSlot }: {
                     : t(locale, "meal.alternatives")}
                 </h4>
                 <div className="mt-2 space-y-2">
-                  {alternatives.map(({ recipe: alt, costDelta, kcalDelta }) => (
+                  {alternatives.map(({ recipe: alt }) => (
                     <button key={alt.id} className="flex w-full items-center justify-between gap-2 rounded-2xl bg-parchment/70 p-3 text-left ring-1 ring-sand"
                       onClick={() => swapVariant(variant, alt.id)}>
                       <span>
                         <span className="block font-semibold">{alt.names[locale]}</span>
-                        <span className="text-xs text-ink/55">{alt.minutes} {t(locale, "meal.minutes")} · {alt.kcal} kcal</span>
-                      </span>
-                      <span className="shrink-0 text-sm font-semibold text-terracotta">
-                        {costDelta >= 0 ? "+" : ""}€{costDelta.toFixed(2)} · {kcalDelta >= 0 ? "+" : ""}{kcalDelta} kcal
+                        <span className="text-xs text-ink/55">{t(locale, "recipe.noNutrition")}</span>
                       </span>
                     </button>
                   ))}
@@ -1437,23 +1435,16 @@ function ShoppingTab({ locale, state, slots, update, goWeek }: {
 }) {
   const [mode, setMode] = useState<"list" | "compare" | "inPerson">("compare");
   const [customName, setCustomName] = useState("");
-  const [retailer, setRetailer] = useState<RetailerId | null>(null);
-  const [substitution, setSubstitution] = useState("similar");
-  const [fulfilment, setFulfilment] = useState("delivery");
-  const [slotTime, setSlotTime] = useState("18:00–20:00");
   const [copied, setCopied] = useState(false);
 
   const baseItems = useMemo(
     () => buildShoppingList(slots, state.persons, state.inventory, state.fixedMeals),
     [slots, state.persons, state.inventory, state.fixedMeals],
   );
-  const items: ShoppingItem[] = baseItems.map((item) => {
-    const packs = state.packOverrides[item.ingredientId] ?? item.packs;
-    const def = ingredientById.get(item.ingredientId);
-    return { ...item, packs, estCost: Math.round(packs * (def?.packPrice ?? 0) * 100) / 100 };
-  });
-  const comparison = useMemo(() => compareRetailers(items), [items]);
-  const chosen = retailer ?? comparison.cheapest;
+  const items: ShoppingItem[] = baseItems.map((item) => ({
+    ...item,
+    packs: state.packOverrides[item.ingredientId] ?? item.packs,
+  }));
 
   if (!state.accepted) {
     return (
@@ -1502,7 +1493,6 @@ function ShoppingTab({ locale, state, slots, update, goWeek }: {
                   <Stepper label={t(locale, "shop.packs")} value={item.packs} min={0} max={20}
                     onChange={(v) => update((s) => ({ ...s, packOverrides: { ...s.packOverrides, [item.ingredientId]: v } }))} />
                 )}
-                <span className="w-16 text-right font-semibold">€{item.estCost.toFixed(2)}</span>
               </span>
             </li>
           ))}
@@ -1562,81 +1552,29 @@ function ShoppingTab({ locale, state, slots, update, goWeek }: {
 
       {mode === "compare" && (
         <>
-          <div className="mt-4 grid gap-4 md:grid-cols-3">
-            {comparison.carts.map((cart) => (
-              <button key={cart.retailer.id} onClick={() => setRetailer(cart.retailer.id)}
-                aria-pressed={chosen === cart.retailer.id}
-                className={`card p-5 text-left ${chosen === cart.retailer.id ? "ring-2 ring-terracotta" : ""}`}>
-                <div className="flex items-center justify-between">
-                  <span className="font-display text-2xl text-deepgreen">{cart.retailer.name}</span>
-                  {comparison.cheapest === cart.retailer.id && (
-                    <span className="rounded-full bg-olive px-2.5 py-1 text-xs font-bold text-white">{t(locale, "shop.cheapest")}</span>
-                  )}
-                </div>
-                <dl className="mt-3 space-y-1 text-sm">
-                  <div className="flex justify-between"><dt>{t(locale, "shop.products")}</dt><dd>€{cart.itemsTotal.toFixed(2)}</dd></div>
-                  <div className="flex justify-between"><dt>{t(locale, "shop.delivery")}</dt><dd>€{cart.deliveryFee.toFixed(2)}</dd></div>
-                  <div className="flex justify-between border-t border-sand pt-2 text-base font-bold">
-                    <dt>{t(locale, "shop.total")}</dt><dd>€{cart.total.toFixed(2)}</dd>
-                  </div>
-                </dl>
-                {cart.belowMinBy > 0 && (
-                  <p className="mt-2 text-sm font-semibold text-amber-800">
-                    {t(locale, "shop.belowMin", { amount: `€${cart.belowMinBy.toFixed(2)}` })}
-                  </p>
-                )}
-              </button>
-            ))}
-          </div>
-          <p className="mt-3 text-sm text-ink/65">
-            {comparison.split
-              ? t(locale, "shop.split", { pair: comparison.split.pair.join(" + "), amount: `€${comparison.split.savesVsCheapest.toFixed(2)}` })
-              : t(locale, "shop.splitNo")}
+          <p className="mt-4 rounded-2xl bg-parchment p-4 text-sm font-semibold text-deepgreen">
+            {t(locale, "shop.realOnly")}
           </p>
-          <p className="text-sm text-ink/55">{t(locale, "shop.estimated")}</p>
-
-          <div className="card mt-4 p-5">
-            <h2 className="font-display text-xl text-deepgreen">
-              {t(locale, "shop.prepare", { shop: comparison.carts.find((c) => c.retailer.id === chosen)?.retailer.name ?? "" })}
-            </h2>
-            <div className="mt-4 grid gap-4 sm:grid-cols-3">
-              <fieldset>
-                <legend className="label">{t(locale, "shop.substitutions")}</legend>
-                {[["similar", "shop.subSimilar"], ["none", "shop.subNone"], ["ask", "shop.subAsk"]].map(([v, label]) => (
-                  <label key={v} className="flex items-center gap-2 py-1 text-sm">
-                    <input type="radio" name="sub" checked={substitution === v} onChange={() => setSubstitution(v)} className="accent-[#C0562F]" />
-                    {t(locale, label as DictKey)}
-                  </label>
-                ))}
-              </fieldset>
-              <fieldset>
-                <legend className="label">{t(locale, "shop.fulfilment")}</legend>
-                {[["delivery", "shop.deliveryOpt"], ["pickup", "shop.pickupOpt"]].map(([v, label]) => (
-                  <label key={v} className="flex items-center gap-2 py-1 text-sm">
-                    <input type="radio" name="ful" checked={fulfilment === v} onChange={() => setFulfilment(v)} className="accent-[#C0562F]" />
-                    {t(locale, label as DictKey)}
-                  </label>
-                ))}
-              </fieldset>
-              <div>
-                <label className="label" htmlFor="slot">{t(locale, "shop.slot")}</label>
-                <select id="slot" className="input" value={slotTime} onChange={(e) => setSlotTime(e.target.value)}>
-                  {["08:00–10:00", "10:00–12:00", "16:00–18:00", "18:00–20:00", "20:00–22:00"].map((s) => (
-                    <option key={s}>{s}</option>
-                  ))}
-                </select>
-              </div>
-            </div>
-            <p className="mt-4 rounded-2xl bg-parchment p-4 text-sm text-ink/80">
-              {t(locale, "shop.handoff", { shop: comparison.carts.find((c) => c.retailer.id === chosen)?.retailer.name ?? "" })}
-            </p>
-            <div className="mt-4 flex flex-wrap gap-3">
-              <a className="btn-primary" href={SHOP_URLS[chosen]} target="_blank" rel="noreferrer">
-                {t(locale, "shop.openShop", { shop: comparison.carts.find((c) => c.retailer.id === chosen)?.retailer.name ?? "" })}
+          <PicnicCartPanel locale={locale} items={items} customItems={state.customItems} />
+          <div className="mt-4 grid gap-4 md:grid-cols-2">
+            <div className="card p-5">
+              <h2 className="font-display text-xl text-deepgreen">{t(locale, "shop.knusprTitle")}</h2>
+              <p className="mt-2 text-sm text-ink/75">{t(locale, "shop.knusprBody")}</p>
+              <a className="btn-ghost mt-4 inline-block" href={SHOP_URLS.knuspr} target="_blank" rel="noreferrer">
+                {t(locale, "shop.openShop", { shop: "Knuspr" })}
               </a>
-              <button className="btn-ghost" onClick={async () => { await navigator.clipboard?.writeText(listText()); setCopied(true); }}>
-                {copied ? t(locale, "shop.copied") : t(locale, "shop.copy")}
-              </button>
+            </div>
+            <div className="card p-5">
+              <h2 className="font-display text-xl text-deepgreen">{t(locale, "shop.reweTitle")}</h2>
+              <p className="mt-2 text-sm text-ink/75">{t(locale, "shop.reweBody")}</p>
+              <div className="mt-4 flex flex-wrap gap-3">
+                <a className="btn-ghost" href={SHOP_URLS.rewe} target="_blank" rel="noreferrer">
+                  {t(locale, "shop.openShop", { shop: "REWE" })}
+                </a>
+                <button className="btn-ghost" onClick={async () => { await navigator.clipboard?.writeText(listText()); setCopied(true); }}>
+                  {copied ? t(locale, "shop.copied") : t(locale, "shop.copy")}
+                </button>
+              </div>
             </div>
           </div>
         </>
@@ -1644,6 +1582,234 @@ function ShoppingTab({ locale, state, slots, update, goWeek }: {
     </section>
   );
 }
+
+type PicnicStatus = { configured: boolean; connected: boolean; reason?: string };
+type PicnicLine = {
+  key: string; label: string; packs: number; needsChoice: boolean; notFound: boolean;
+  selectedProductId: string | null;
+  candidates: {
+    id: string; name: string; brand: string | null; unitQuantity: string;
+    displayPriceCents: number; unitPrice: string | null; boughtBefore: boolean;
+  }[];
+};
+
+const eur = (cents: number) => `€${(cents / 100).toFixed(2)}`;
+
+function usePicnicStatus() {
+  const [status, setStatus] = useState<PicnicStatus | null>(null);
+  const refresh = useCallback(async () => {
+    try {
+      const res = await fetch("/api/picnic");
+      setStatus(await res.json() as PicnicStatus);
+    } catch {
+      setStatus({ configured: false, connected: false });
+    }
+  }, []);
+  useEffect(() => {
+    let cancelled = false;
+    fetch("/api/picnic")
+      .then((res) => res.json() as Promise<PicnicStatus>)
+      .then((data) => { if (!cancelled) setStatus(data); })
+      .catch(() => { if (!cancelled) setStatus({ configured: false, connected: false }); });
+    return () => { cancelled = true; };
+  }, []);
+  return { status, refresh };
+}
+
+function PicnicConnect({ locale }: { locale: Locale }) {
+  const { status, refresh } = usePicnicStatus();
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [code, setCode] = useState("");
+  const [needsCode, setNeedsCode] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState("");
+  if (!status) return null;
+  return (
+    <div className="mt-8 rounded-3xl bg-parchment/70 p-5">
+      <h2 className="font-display text-xl text-deepgreen">{t(locale, "picnic.title")}</h2>
+      <p className="mt-2 text-sm text-ink/75">{t(locale, "picnic.body")}</p>
+      {!status.configured ? (
+        <p className="mt-3 text-sm font-semibold text-clay">{t(locale, "picnic.disabled")}</p>
+      ) : status.connected ? (
+        <div className="mt-4 flex flex-wrap items-center gap-3">
+          <span className="font-semibold text-olive">{t(locale, "picnic.connected")}</span>
+          <button className="btn-ghost" disabled={busy} onClick={async () => {
+            setBusy(true);
+            await fetch("/api/picnic", { method: "DELETE" }).catch(() => null);
+            setBusy(false);
+            void refresh();
+          }}>{t(locale, "picnic.disconnect")}</button>
+        </div>
+      ) : (
+        <div className="mt-4 space-y-3">
+          <div>
+            <label className="label" htmlFor="picnic-email">{t(locale, "picnic.email")}</label>
+            <input id="picnic-email" className="input" type="email" autoComplete="username"
+              value={email} onChange={(e) => setEmail(e.target.value)} />
+          </div>
+          <div>
+            <label className="label" htmlFor="picnic-password">{t(locale, "picnic.password")}</label>
+            <input id="picnic-password" className="input" type="password" autoComplete="current-password"
+              value={password} onChange={(e) => setPassword(e.target.value)} />
+          </div>
+          {needsCode && (
+            <div>
+              <label className="label" htmlFor="picnic-code">{t(locale, "picnic.code")}</label>
+              <input id="picnic-code" className="input" inputMode="numeric" autoComplete="one-time-code"
+                value={code} onChange={(e) => setCode(e.target.value)} />
+            </div>
+          )}
+          <button className="btn-primary" disabled={busy || !email || !password} onClick={async () => {
+            setBusy(true); setMessage("");
+            try {
+              const res = await fetch("/api/picnic", {
+                method: "POST", headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ action: "connect", email, password, code }),
+              });
+              const data = await res.json().catch(() => ({})) as { needsCode?: boolean; connected?: boolean };
+              if (data.needsCode) { setNeedsCode(true); setMessage(t(locale, "picnic.needsCode")); }
+              else if (res.ok && data.connected) { setPassword(""); setCode(""); void refresh(); }
+              else setMessage(t(locale, "picnic.error"));
+            } catch { setMessage(t(locale, "picnic.error")); }
+            setBusy(false);
+          }}>{t(locale, "picnic.connect")}</button>
+          {message && <p role="status" className="text-sm font-semibold text-deepgreen">{message}</p>}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function PicnicCartPanel({ locale, items, customItems }: {
+  locale: Locale; items: ShoppingItem[];
+  customItems: { id: string; name: string; qty: number }[];
+}) {
+  const { status } = usePicnicStatus();
+  const [busy, setBusy] = useState<"" | "preview" | "add">("");
+  const [lines, setLines] = useState<PicnicLine[] | null>(null);
+  const [selections, setSelections] = useState<Record<string, string>>({});
+  const [message, setMessage] = useState("");
+  if (!status) return null;
+  const payloadItems = [
+    ...items.filter((i) => i.packs > 0).map((i) => ({
+      key: i.ingredientId,
+      searchTermDe: ingredientById.get(i.ingredientId)?.names.de ?? i.ingredientId,
+      label: ingredientById.get(i.ingredientId)?.names[locale] ?? i.ingredientId,
+      packs: i.packs,
+    })),
+    ...customItems.filter((c) => c.qty > 0).map((c) => ({
+      key: c.id, searchTermDe: c.name, label: c.name, packs: c.qty,
+    })),
+  ];
+  return (
+    <div className="card mt-4 p-5">
+      <h2 className="font-display text-2xl text-deepgreen">{t(locale, "shop.picnicTitle")}</h2>
+      {!status.configured ? (
+        <p className="mt-2 text-sm font-semibold text-clay">{t(locale, "picnic.disabled")}</p>
+      ) : !status.connected ? (
+        <p className="mt-2 text-sm text-ink/75">{t(locale, "shop.picnicConnectFirst")}</p>
+      ) : (
+        <>
+          <button className="btn-primary mt-4" disabled={busy !== "" || !payloadItems.length} onClick={async () => {
+            setBusy("preview"); setMessage("");
+            try {
+              const res = await fetch("/api/picnic", {
+                method: "POST", headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ action: "preview", items: payloadItems }),
+              });
+              const data = await res.json().catch(() => ({})) as { lines?: PicnicLine[]; blocked?: boolean };
+              if (res.ok && data.lines) {
+                setLines(data.lines);
+                setSelections(Object.fromEntries(
+                  data.lines.filter((l) => l.selectedProductId).map((l) => [l.key, l.selectedProductId!])));
+              } else {
+                setMessage(t(locale, data.blocked ? "shop.picnicBlocked" : "shop.picnicFailed"));
+              }
+            } catch { setMessage(t(locale, "shop.picnicFailed")); }
+            setBusy("");
+          }}>
+            {busy === "preview" ? t(locale, "shop.picnicSearching") : t(locale, "shop.picnicPrepare")}
+          </button>
+          {lines && (
+            <div className="mt-5">
+              <p className="text-sm font-semibold text-deepgreen">{t(locale, "shop.picnicChoose")}</p>
+              <div className="mt-3 space-y-4">
+                {lines.map((line) => (
+                  <fieldset key={line.key} className="rounded-2xl bg-parchment/70 p-4">
+                    <legend className="px-1 font-semibold">
+                      {line.label} × {line.packs}
+                      {line.needsChoice && !line.notFound && (
+                        <span className="ml-2 rounded-full bg-amber-200 px-2 py-0.5 text-xs font-bold text-amber-900">
+                          {t(locale, "shop.picnicNeedsChoice")}
+                        </span>
+                      )}
+                    </legend>
+                    {line.notFound ? (
+                      <p className="text-sm font-semibold text-clay">{t(locale, "shop.picnicNotFound")}</p>
+                    ) : (
+                      <div className="space-y-2">
+                        {line.candidates.map((candidate) => (
+                          <label key={candidate.id} className="flex items-start gap-2 text-sm">
+                            <input type="radio" name={`picnic-${line.key}`} className="mt-1 accent-[#C0562F]"
+                              checked={selections[line.key] === candidate.id}
+                              onChange={() => setSelections((prev) => ({ ...prev, [line.key]: candidate.id }))} />
+                            <span>
+                              <span className="font-semibold">{candidate.name}</span>
+                              {candidate.brand ? ` · ${candidate.brand}` : ""} · {candidate.unitQuantity}
+                              {" · "}{eur(candidate.displayPriceCents)}
+                              {candidate.unitPrice ? ` (${candidate.unitPrice})` : ""}
+                              {candidate.boughtBefore ? ` · ${t(locale, "shop.picnicBoughtBefore")}` : ""}
+                            </span>
+                          </label>
+                        ))}
+                        <label className="flex items-start gap-2 text-sm">
+                          <input type="radio" name={`picnic-${line.key}`} className="mt-1 accent-[#C0562F]"
+                            checked={!selections[line.key]}
+                            onChange={() => setSelections((prev) => {
+                              const next = { ...prev }; delete next[line.key]; return next;
+                            })} />
+                          <span>{t(locale, "shop.picnicSkip")}</span>
+                        </label>
+                      </div>
+                    )}
+                  </fieldset>
+                ))}
+              </div>
+              <button className="btn-primary mt-5" disabled={busy !== ""} onClick={async () => {
+                setBusy("add"); setMessage("");
+                const chosen = lines
+                  .filter((line) => selections[line.key])
+                  .map((line) => ({ key: line.key, productId: selections[line.key], packs: line.packs }));
+                try {
+                  const res = await fetch("/api/picnic", {
+                    method: "POST", headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ action: "add", selections: chosen }),
+                  });
+                  const data = await res.json().catch(() => ({})) as {
+                    added?: unknown[]; blocked?: boolean; cartTotalCents?: number | null;
+                  };
+                  if (data.blocked) setMessage(t(locale, "shop.picnicBlocked"));
+                  else if (res.ok) {
+                    setMessage(t(locale, "shop.picnicDone", {
+                      n: data.added?.length ?? 0,
+                      total: data.cartTotalCents != null ? eur(data.cartTotalCents) : "—",
+                    }));
+                  } else setMessage(t(locale, "shop.picnicFailed"));
+                } catch { setMessage(t(locale, "shop.picnicFailed")); }
+                setBusy("");
+              }}>
+                {busy === "add" ? t(locale, "shop.picnicAdding") : t(locale, "shop.picnicAdd")}
+              </button>
+            </div>
+          )}
+        </>
+      )}
+      {message && <p role="status" className="mt-4 rounded-2xl bg-parchment p-4 text-sm font-semibold text-deepgreen">{message}</p>}
+    </div>
+  );
+}
+
 
 function AccountTab({ locale, state, update, authConfigured, onSignOut }: {
   locale: Locale; state: HouseholdState;
@@ -1659,6 +1825,7 @@ function AccountTab({ locale, state, update, authConfigured, onSignOut }: {
       </p>
       <h2 className="label mt-6">{t(locale, "account.language")}</h2>
       <LanguageSwitcher locale={locale} path="/app" variant="chips" />
+      <PicnicConnect locale={locale} />
       <div className="mt-8 flex flex-col gap-3">
         <button className="btn-ghost" onClick={() => {
           const blob = new Blob([JSON.stringify(state, null, 2)], { type: "application/json" });

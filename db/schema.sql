@@ -116,6 +116,16 @@ create table if not exists cart_comparisons (
   created_at timestamptz not null default now()
 );
 
+-- Picnic auth token only (CR21): AES-256-GCM encrypted by the server with
+-- TAVOLA_TOKEN_ENCRYPTION_KEY. The Picnic password is never stored.
+create table if not exists picnic_connections (
+  household_id uuid primary key references households(id) on delete cascade,
+  encrypted_token text not null,
+  country_code text not null default 'DE',
+  connected_by text not null,
+  updated_at timestamptz not null default now()
+);
+
 -- v1 sync document: the whole household UI state as JSONB, written by the
 -- API after membership checks. Normalized tables above are the target model
 -- for reporting/integrations; state sync keeps both parents in sync today.
@@ -137,5 +147,6 @@ alter table shopping_lists enable row level security;
 alter table shopping_items enable row level security;
 alter table cart_comparisons enable row level security;
 alter table household_state enable row level security;
+alter table picnic_connections enable row level security;
 
 revoke all on all tables in schema public from public;

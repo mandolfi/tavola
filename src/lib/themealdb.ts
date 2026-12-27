@@ -275,8 +275,7 @@ export function mapMeal(meal: TheMealDbMeal): MappedMeal | null {
       },
       mealTypes,
       fastFood: isFastFoodName(name) || undefined,
-      minutes: 35, // declared estimate (TheMealDB has no times)
-      kcal: 620, protein: 30, // declared estimates
+      minutes: null, kcal: null, protein: null, // TheMealDB declares none (CR24)
       mainProtein: CATEGORY_PROTEIN[category] ?? "dairy",
       cuisine: meal.strArea?.trim() || "International",
       ingredients,
@@ -289,7 +288,7 @@ export function mapMeal(meal: TheMealDbMeal): MappedMeal | null {
         || `https://www.themealdb.com/meal/${meal.idMeal}`,
       unmappedIngredients: unmapped,
       extraTags: [...extraTags],
-      estimated: true,
+      quantityBasis: "themealdb-4-servings-assumption",
     },
   };
 }

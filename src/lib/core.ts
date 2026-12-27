@@ -19,7 +19,8 @@ export function setExtraRecipes(recipes: Recipe[]) {
       const mealTypes = mealTypesForExternal(r.names.en);
       if (!mealTypes) return [];
       return [{
-        ...r, mealTypes,
+        ...r, mealTypes, minutes: null, kcal: null, protein: null,
+        quantityBasis: "themealdb-4-servings-assumption" as const,
         fastFood: r.fastFood ?? (isFastFoodName(r.names.en) || undefined),
         names: {
           en: r.names.en,
@@ -192,44 +193,37 @@ export const MEALS: MealType[] = ["breakfast", "lunch", "dinner", "snack"];
 
 /** Fixed-breakfast presets: qty per person per day (scaled by age in the
  *  shopping list). Generic presets only — no household's real data. */
-export const BREAKFAST_PRESETS: { id: BreakfastPreset; icon: string; kcal: number; items: FixedItem[] }[] = [
-  { id: "milkCereals", icon: "🥣", kcal: 420, items: [{ ingredientId: "milk", qty: 250 }, { ingredientId: "muesli", qty: 60 }] },
-  { id: "milkBiscuits", icon: "🍪", kcal: 430, items: [{ ingredientId: "milk", qty: 250 }, { ingredientId: "biscuits", qty: 50 }] },
-  { id: "coffeeCroissant", icon: "🥐", kcal: 460, items: [{ ingredientId: "coffee", qty: 12 }, { ingredientId: "croissant", qty: 1 }] },
-  { id: "yogurtFruit", icon: "🍓", kcal: 340, items: [{ ingredientId: "yogurt_greek", qty: 150 }, { ingredientId: "banana", qty: 0.5 }] },
-  { id: "breadJam", icon: "🍞", kcal: 400, items: [{ ingredientId: "wholegrain_bread", qty: 60 }, { ingredientId: "jam", qty: 25 }, { ingredientId: "butter", qty: 8 }] },
-  { id: "snackCake", icon: "🧁", kcal: 380, items: [{ ingredientId: "snack_cake", qty: 1 }, { ingredientId: "milk", qty: 150 }] },
-  { id: "none", icon: "🚫", kcal: 0, items: [] },
-  { id: "custom", icon: "✏️", kcal: 400, items: [] },
+export const BREAKFAST_PRESETS: { id: BreakfastPreset; icon: string; items: FixedItem[] }[] = [
+  { id: "milkCereals", icon: "🥣", items: [{ ingredientId: "milk", qty: 250 }, { ingredientId: "muesli", qty: 60 }] },
+  { id: "milkBiscuits", icon: "🍪", items: [{ ingredientId: "milk", qty: 250 }, { ingredientId: "biscuits", qty: 50 }] },
+  { id: "coffeeCroissant", icon: "🥐", items: [{ ingredientId: "coffee", qty: 12 }, { ingredientId: "croissant", qty: 1 }] },
+  { id: "yogurtFruit", icon: "🍓", items: [{ ingredientId: "yogurt_greek", qty: 150 }, { ingredientId: "banana", qty: 0.5 }] },
+  { id: "breadJam", icon: "🍞", items: [{ ingredientId: "wholegrain_bread", qty: 60 }, { ingredientId: "jam", qty: 25 }, { ingredientId: "butter", qty: 8 }] },
+  { id: "snackCake", icon: "🧁", items: [{ ingredientId: "snack_cake", qty: 1 }, { ingredientId: "milk", qty: 150 }] },
+  { id: "none", icon: "🚫", items: [] },
+  { id: "custom", icon: "✏️", items: [] },
 ];
 export function breakfastItems(person: Person): FixedItem[] {
   const b = person.breakfast ?? { preset: "milkCereals" as BreakfastPreset };
   if (b.preset === "custom") return b.items ?? [];
   return BREAKFAST_PRESETS.find((x) => x.id === b.preset)?.items ?? [];
 }
-export function breakfastKcal(person: Person): number {
-  const b = person.breakfast ?? { preset: "milkCereals" as BreakfastPreset };
-  return BREAKFAST_PRESETS.find((x) => x.id === b.preset)?.kcal ?? 400;
-}
 
 /** Recurring fixed-meal presets: qty per adult-equivalent serving.
  *  Frozen pizza assumption: 1 pizza per adult, half per child — i.e.
  *  adult-equivalent servings rounded up to the nearest half pizza. */
-export const FIXED_MEAL_PRESETS: { id: FixedMealPreset; icon: string; kcal: number; items: FixedItem[] }[] = [
-  { id: "frozenPizza", icon: "🍕", kcal: 850, items: [{ ingredientId: "frozen_pizza", qty: 1 }] },
-  { id: "takeawayPizza", icon: "🛵", kcal: 900, items: [] },
-  { id: "pastaNight", icon: "🍝", kcal: 700, items: [{ ingredientId: "spaghetti", qty: 90 }, { ingredientId: "canned_tomato", qty: 150 }, { ingredientId: "parmesan", qty: 15 }] },
-  { id: "grill", icon: "🔥", kcal: 780, items: [{ ingredientId: "pork_sausage", qty: 1 }, { ingredientId: "bread_roll", qty: 1 }, { ingredientId: "tomato", qty: 100 }] },
-  { id: "leftovers", icon: "♻️", kcal: 600, items: [] },
-  { id: "eatingOut", icon: "🍽️", kcal: 800, items: [] },
-  { id: "custom", icon: "✏️", kcal: 650, items: [] },
+export const FIXED_MEAL_PRESETS: { id: FixedMealPreset; icon: string; items: FixedItem[] }[] = [
+  { id: "frozenPizza", icon: "🍕", items: [{ ingredientId: "frozen_pizza", qty: 1 }] },
+  { id: "takeawayPizza", icon: "🛵", items: [] },
+  { id: "pastaNight", icon: "🍝", items: [{ ingredientId: "spaghetti", qty: 90 }, { ingredientId: "canned_tomato", qty: 150 }, { ingredientId: "parmesan", qty: 15 }] },
+  { id: "grill", icon: "🔥", items: [{ ingredientId: "pork_sausage", qty: 1 }, { ingredientId: "bread_roll", qty: 1 }, { ingredientId: "tomato", qty: 100 }] },
+  { id: "leftovers", icon: "♻️", items: [] },
+  { id: "eatingOut", icon: "🍽️", items: [] },
+  { id: "custom", icon: "✏️", items: [] },
 ];
 export function fixedMealItems(fixed: FixedMeal): FixedItem[] {
   if (fixed.preset === "custom") return fixed.items ?? [];
   return FIXED_MEAL_PRESETS.find((x) => x.id === fixed.preset)?.items ?? [];
-}
-export function fixedMealKcal(fixed: FixedMeal): number {
-  return FIXED_MEAL_PRESETS.find((x) => x.id === fixed.preset)?.kcal ?? 650;
 }
 
 export function adultEquivalent(age: number): number {
@@ -487,21 +481,6 @@ export function recipeAllowed(recipe: Recipe, persons: Person[]): boolean {
   return true;
 }
 
-/** Approx ingredient cost per adult-equivalent serving, pack-price based. */
-const costCache = new Map<string, number>();
-export function recipeCostPerServing(recipe: Recipe): number {
-  const cached = costCache.get(recipe.id);
-  if (cached != null) return cached;
-  let cost = 0;
-  for (const ing of recipe.ingredients) {
-    const def = ingredientById.get(ing.id);
-    if (!def) continue;
-    cost += (ing.qty / def.packSize) * def.packPrice;
-  }
-  costCache.set(recipe.id, cost);
-  return cost;
-}
-
 /** Pantry staples may repeat all week; "hero" ingredients may not.
  *  Marco's feedback 2026-12-27: every plan proposed broccoli — reuse
  *  scoring rewarded repeating the same hero vegetable. */
@@ -546,17 +525,19 @@ const ADULT_FAMILY_DISHES = new Set([
   "chicken-schnitzel", "tomato-basil-spaghetti", "chicken-carrot-pilaf",
 ]);
 
-const KCAL_TARGET: Record<MealType, number> = {
-  breakfast: 380, lunch: 550, dinner: 620, snack: 160,
-};
-
-interface Weights { reuse: number; expiry: number; cost: number; kcal: number; variety: number; time: number; protein: number }
+export const UNAVAILABLE_OBJECTIVES: Objective[] = ["lowCost", "lowCal", "quick"];
+/** CR24: no sourced prices/kcal/times/protein in the current catalogue,
+ *  so those objectives cannot honestly optimize anything yet. */
+export function objectiveAvailable(objective: Objective): boolean {
+  return !UNAVAILABLE_OBJECTIVES.includes(objective);
+}
+interface Weights { reuse: number; expiry: number; variety: number }
 const WEIGHTS: Record<Objective, Weights> = {
-  zeroWaste: { reuse: 3.2, expiry: 7, cost: 0.6, kcal: 0.15, variety: 0.8, time: 0.4, protein: 0.4 },
-  lowCost:   { reuse: 2.2, expiry: 2.5, cost: 4.5, kcal: 0.1, variety: 0.7, time: 0.3, protein: 0.2 },
-  lowCal:    { reuse: 1.0, expiry: 1.5, cost: 0.5, kcal: 9, variety: 1.0, time: 0.3, protein: 0.8 },
-  balanced:  { reuse: 1.6, expiry: 2.5, cost: 1.2, kcal: 0.8, variety: 2.2, time: 0.6, protein: 0.8 },
-  quick:     { reuse: 1.2, expiry: 2.0, cost: 0.8, kcal: 0.4, variety: 1.0, time: 4.0, protein: 0.4 },
+  zeroWaste: { reuse: 3.2, expiry: 7, variety: 0.8 },
+  lowCost:   { reuse: 2.2, expiry: 2.5, variety: 0.7 },
+  lowCal:    { reuse: 1.0, expiry: 1.5, variety: 1.0 },
+  balanced:  { reuse: 1.6, expiry: 2.5, variety: 2.2 },
+  quick:     { reuse: 1.2, expiry: 2.0, variety: 1.0 },
 };
 
 export interface GenerateInput {
@@ -627,8 +608,8 @@ export function generatePlan(input: GenerateInput): PlanSlot[] {
     const groupMeatDinners = new Map<string, number>();
     const groupPrevDinner = new Map<string, { protein: string; cuisine: string }>();
     let leftoverCount = 0;
-    let prevDinnerVariants: MealVariant[] = [];
-    let prevLunchVariants: MealVariant[] = [];
+    let prevDayVariants: { variants: MealVariant[]; from: { day: number; meal: MealType } }[] = [];
+    let todayCookedVariants: { variants: MealVariant[]; from: { day: number; meal: MealType } }[] = [];
     // CR15: recipes already COOKED this week (any group, any meal).
     // Cooking the same dish twice is the worst outcome — leftovers are
     // the only sanctioned repeat.
@@ -667,8 +648,7 @@ export function generatePlan(input: GenerateInput): PlanSlot[] {
         const fixed = (input.fixedMeals ?? []).find((f) => f.day === day && f.meal === meal);
         if (fixed) {
           slots.push({ day, meal, recipeId: null, locked: true, skipped: fixed.preset === "eatingOut", servingsOverride: null, leftover: fixed.preset === "leftovers", fixedMealId: fixed.id });
-          if (meal === "dinner") prevDinnerVariants = [];
-          if (meal === "lunch") prevLunchVariants = [];
+          // Fixed meals are never a leftover source and never overwritten.
           continue;
         }
         const keep = preserved.get(key);
@@ -686,8 +666,9 @@ export function generatePlan(input: GenerateInput): PlanSlot[] {
           for (const v of slotVariants(keep, persons)) {
             if (!v.leftover) cookedRecipes.set(v.recipeId, (cookedRecipes.get(v.recipeId) ?? 0) + 1);
           }
-          if (meal === "dinner") prevDinnerVariants = slotVariants(keep, persons);
-          if (meal === "lunch") prevLunchVariants = slotVariants(keep, persons);
+          if (meal === "lunch" || meal === "dinner") {
+            todayCookedVariants.push({ variants: slotVariants(keep, persons), from: { day, meal } });
+          }
           continue;
         }
 
@@ -705,17 +686,16 @@ export function generatePlan(input: GenerateInput): PlanSlot[] {
           const lowCalGroup = diets.has("lowCal");
           const unrestricted = group.diets.length === 0;
 
-          // Planned leftovers (CR15, cook-less): a dish cooked for one
-          // group/meal feeds another group/meal as declared leftovers —
-          // yesterday's dinner -> today's lunch, today's lunch -> tonight.
-          // Cross-group leftovers are always taken (fresh dish for this
-          // group, zero cooking); same-group leftovers most of the time,
-          // never two days running for the same group.
-          const leftoverSource = meal === "lunch" && day > 0
-            ? { variants: prevDinnerVariants, from: { day: day - 1, meal: "dinner" as MealType } }
-            : meal === "dinner"
-              ? { variants: prevLunchVariants, from: { day, meal: "lunch" as MealType } }
-              : null;
+          // Planned leftovers (CR15+CR19): only from the PREVIOUS day.
+          // Same-day lunch -> dinner leftovers are forbidden.
+          const leftoverOptions = day > 0 && (meal === "lunch" || meal === "dinner")
+            ? prevDayVariants : [];
+          const leftoverSource = leftoverOptions.length
+            ? {
+                variants: leftoverOptions.flatMap((x) => x.variants.map((v) => ({ ...v, leftoverFrom: x.from }))),
+                from: leftoverOptions[0].from,
+              }
+            : null;
           if (leftoverSource && leftoverCount < 5
             && (lastLeftoverDay.get(gk) ?? -9) < day - 1) {
             const options = leftoverSource.variants
@@ -739,13 +719,13 @@ export function generatePlan(input: GenerateInput): PlanSlot[] {
               const pTake = crossGroup && fromKids && !kidGroup
                   && !ADULT_FAMILY_DISHES.has(pick.r.id) ? 0.2
                 : crossGroup ? 0.92
-                : settings.objective === "zeroWaste" || settings.objective === "lowCost" ? 0.85
-                : meal === "lunch" ? 0.62 : 0.35;
+                : settings.objective === "zeroWaste" ? 0.85
+                : 0.62;
               if (rand() < pTake) {
                 variants.push({
                   personIds: group.persons.map((p) => p.id),
                   recipeId: pick.r.id, leftover: true,
-                  leftoverFrom: leftoverSource.from,
+                  leftoverFrom: pick.v.leftoverFrom ?? leftoverSource.from,
                 });
                 chosenRecipes.push(pick.r);
                 noteUse(gk, pick.r);
@@ -757,7 +737,7 @@ export function generatePlan(input: GenerateInput): PlanSlot[] {
             }
           }
 
-          const candKey = [meal, gk, vegDaySet.has(day), day < 5, lowCalGroup].join("|");
+          const candKey = [meal, gk, vegDaySet.has(day)].join("|");
           let candidates = candidateCache.get(candKey);
           if (!candidates) {
             candidates = allRecipes().filter(
@@ -774,14 +754,8 @@ export function generatePlan(input: GenerateInput): PlanSlot[] {
               const veg = candidates.filter(isVegetarian);
               if (veg.length) candidates = veg;
             }
-            if (day < 5) {
-              const fast = candidates.filter((r) => r.minutes <= settings.maxWeekdayMinutes);
-              if (fast.length >= 3) candidates = fast;
-            }
-            if (settings.objective === "lowCal" || lowCalGroup) {
-              const light = candidates.filter((r) => r.kcal <= KCAL_TARGET[meal] + 90);
-              if (light.length >= 4) candidates = light;
-            }
+            // CR24: no sourced minutes/kcal, so no time/calorie filter.
+            void lowCalGroup;
             candidateCache.set(candKey, candidates);
           }
           if (!candidates.length) continue;
@@ -793,7 +767,7 @@ export function generatePlan(input: GenerateInput): PlanSlot[] {
           for (const r of candidates) {
             // CR14: real TheMealDB recipes preferred when well mapped;
             // local recipes remain for kids/fixed/fallback.
-            let score = (r.source === "themealdb" ? 1.6 : 0) + rand() * 2.4 + affinityFor(gk, r.id) * (settings.objective === "lowCal" ? 0.2 : settings.objective === "lowCost" ? 0.45 : 1);
+            let score = (r.source === "themealdb" ? 1.6 : 0) + rand() * 2.4 + affinityFor(gk, r.id);
             // CR15 cook-less, worst case first: this dish was already
             // cooked this week for someone/some meal. Cooking it again
             // instead of sharing it then (or eating its leftovers) is
@@ -819,17 +793,11 @@ export function generatePlan(input: GenerateInput): PlanSlot[] {
             let expiry = 0;
             for (const i of r.ingredients) expiry += expiring.get(i.id) ?? 0;
             score += w.expiry * expiry;
-            score -= w.cost * recipeCostPerServing(r);
-            const kcalDev = Math.abs(r.kcal - KCAL_TARGET[meal]) / KCAL_TARGET[meal];
-            score -= w.kcal * kcalDev * 3;
-            if (settings.objective === "lowCal" || lowCalGroup) {
-              score -= Math.max(0, r.kcal - KCAL_TARGET[meal]) / 42 + r.kcal / 45;
-            }
             // Variety per group (CR5): same recipe is a last resort, hero
             // ingredient max ~2×/week unless expiring (zero-waste relief).
             const recipeUsed = groupUsedRecipes.get(gk)?.get(r.id) ?? 0;
             if (recipeUsed > 0) {
-              const scale = settings.objective === "lowCal" ? 0.45 : 1;
+              const scale = 1;
               score -= (meal === "snack" ? recipeUsed * 3 : 7 + (recipeUsed - 1) * 18) * scale;
             }
             for (const h of heroIngredients(r)) {
@@ -847,8 +815,7 @@ export function generatePlan(input: GenerateInput): PlanSlot[] {
             if (prev && r.mainProtein === prev.protein && meal === "dinner") score -= 1.5;
             if (meal === "dinner" && dayProteinByGroup.get(gk) === r.mainProtein) score -= 3.5;
             if (prev && r.cuisine === prev.cuisine && meal === "dinner") score -= 0.8;
-            score -= w.time * (r.minutes / 30);
-            if (highProteinGroup) score += (w.protein + 1.2) * (r.protein / 25);
+            void highProteinGroup; // no sourced protein data (CR24)
             for (const person of group.persons) {
               for (const like of person.likes) {
                 if (r.ingredients.some((i) => tokenMatchesIngredient(like, i.id))) score += 0.8;
@@ -918,8 +885,7 @@ export function generatePlan(input: GenerateInput): PlanSlot[] {
 
         if (!variants.length) {
           slots.push({ day, meal, recipeId: null, locked: false, skipped: true, servingsOverride: null, leftover: false });
-          if (meal === "dinner") prevDinnerVariants = [];
-          if (meal === "lunch") prevLunchVariants = [];
+          // Fixed meals are never a leftover source and never overwritten.
           continue;
         }
         // Same dish chosen for two groups = one preparation: merge them.
@@ -937,17 +903,14 @@ export function generatePlan(input: GenerateInput): PlanSlot[] {
         for (const v of merged) {
           if (!v.leftover) cookedRecipes.set(v.recipeId, (cookedRecipes.get(v.recipeId) ?? 0) + 1);
         }
-        if (meal === "dinner") prevDinnerVariants = merged;
-        if (meal === "lunch") prevLunchVariants = merged;
+        if (meal === "lunch" || meal === "dinner") {
+          todayCookedVariants.push({ variants: merged, from: { day, meal } });
+        }
       }
+      prevDayVariants = todayCookedVariants;
+      todayCookedVariants = [];
     }
-
-    // Budget pressure on the whole candidate plan (estimated pack cost).
-    if (settings.budget) {
-      const list = buildShoppingList(slots, persons, inventory, input.fixedMeals ?? []);
-      const cost = list.reduce((a, i) => a + i.estCost, 0);
-      if (cost > settings.budget) totalScore -= (cost - settings.budget) * 0.35;
-    }
+    // CR24: budget cannot pressure the plan without real retailer prices.
 
     if (!best || totalScore > best.score) best = { slots, score: totalScore };
   }
@@ -962,7 +925,6 @@ export interface ShoppingItem {
   packs: number;
   packSize: number;
   unit: "g" | "ml" | "pc";
-  estCost: number;
   leftoverQty: number;
   category: string;
 }
@@ -999,8 +961,8 @@ export function buildShoppingList(
   // Recurring fixed meals: per-serving qty × adult-equivalent servings.
   for (const fixed of fixedMeals) {
     const slot = slots.find((x) => x.day === fixed.day && x.meal === fixed.meal);
-    if (slots.length && slot && slot.fixedMealId !== fixed.id && !slot.skipped) continue;
-    if (slot?.skipped && fixed.preset !== "eatingOut") continue;
+    // CR18: fixed meals always contribute their products, even if a stale
+    // saved plan still shows another dish in that slot.
     const servings = slot?.servingsOverride ?? servingsFor(persons, fixed.day, fixed.meal);
     if (servings <= 0) continue;
     for (const item of fixedMealItems(fixed)) {
@@ -1014,6 +976,7 @@ export function buildShoppingList(
   // Every variant's ingredients, portioned for its own group (CR11).
   for (const slot of slots) {
     if (slot.skipped) continue;
+    if (fixedMeals.some((f) => f.day === slot.day && f.meal === slot.meal)) continue;
     for (const variant of slotVariants(slot, persons)) {
       const servings = variantServings(slot, variant, persons);
       if (!servings) continue;
@@ -1051,7 +1014,6 @@ export function buildShoppingList(
       packs,
       packSize: def.packSize,
       unit: def.unit,
-      estCost: Math.round(packs * def.packPrice * 100) / 100,
       leftoverQty: Math.round((packs * def.packSize - toBuy) * 10) / 10,
       category: def.category,
     });
@@ -1089,9 +1051,6 @@ export function planPreparations(
 }
 
 export interface PlanTotals {
-  estCost: number;
-  avgKcalPerPersonDay: number;
-  totalMinutes: number;
   leftoverMeals: number;
   preparations: number;
   repeatCooks: number;
@@ -1101,68 +1060,43 @@ export interface PlanTotals {
   wasteQty: number;
 }
 
+/** Only counts derived from the plan itself (CR24): no invented cost,
+ *  kcal or cooking-time totals. */
 export function planTotals(
   slots: PlanSlot[], persons: Person[], inventory: InventoryItem[], fixedMeals: FixedMeal[] = [],
 ): PlanTotals {
   const list = buildShoppingList(slots, persons, inventory, fixedMeals);
-  const estCost = list.reduce((a, i) => a + i.estCost, 0);
-  let kcalWeighted = 0;
-  let servingsTotal = 0;
-  let totalMinutes = 0;
   let leftoverMeals = 0;
   let vegetarianDinners = 0;
   const ingredientUse = new Map<string, number>();
   for (const slot of slots) {
-    if (slot.fixedBreakfast && !slot.skipped) {
-      for (const p of presentPersons(persons, slot.day, "breakfast")) {
-        kcalWeighted += breakfastKcal(p) * adultEquivalent(p.age);
-        servingsTotal += adultEquivalent(p.age);
-      }
-      continue;
-    }
     if (slot.fixedMealId) {
       const fixed = fixedMeals.find((f) => f.id === slot.fixedMealId);
-      const servings = slotServings(slot, persons) || servingsFor(persons, slot.day, slot.meal);
-      if (fixed && servings > 0) {
-        kcalWeighted += fixedMealKcal(fixed) * servings;
-        servingsTotal += servings;
-        if (fixed.preset === "leftovers") leftoverMeals++;
-      }
+      if (fixed?.preset === "leftovers") leftoverMeals++;
       continue;
     }
-    if (slot.skipped) continue;
+    if (slot.skipped || slot.fixedBreakfast) continue;
+    if (fixedMeals.some((f) => f.day === slot.day && f.meal === slot.meal)) continue;
     const variants = slotVariants(slot, persons);
     if (!variants.length) continue;
-    const distinct = new Map<string, Recipe>();
+    const distinct = new Set<string>();
     let allVegetarian = true;
     for (const variant of variants) {
       const recipe = allRecipes().find((r) => r.id === variant.recipeId);
       if (!recipe) continue;
-      if (!variant.leftover) distinct.set(recipe.id, recipe);
-      const servings = variantServings(slot, variant, persons);
-      kcalWeighted += recipe.kcal * servings;
-      servingsTotal += servings;
+      if (!variant.leftover) distinct.add(recipe.id);
       if (!isVegetarian(recipe)) allVegetarian = false;
       for (const i of recipe.ingredients) ingredientUse.set(i.id, (ingredientUse.get(i.id) ?? 0) + 1);
-    }
-    // Parallel kitchen: longest dish full, extra preparations at 40%.
-    if (!variants.every((v) => v.leftover)) {
-      const times = [...distinct.values()].map((r) => r.minutes).sort((a, b) => b - a);
-      totalMinutes += Math.round(times.reduce(
-        (a, t, i) => a + t * (i === 0 ? 1 : 0.4), 0));
     }
     if (slot.leftover) leftoverMeals++;
     if (slot.meal === "dinner" && allVegetarian && distinct.size) vegetarianDinners++;
   }
-  const adultEqTotal = persons.reduce((a, p) => a + adultEquivalent(p.age), 0) || 1;
   const expiringIds = new Set(inventory.filter((i) => i.ingredientId).map((i) => i.ingredientId));
+  const prep = planPreparations(slots, persons);
   return {
-    estCost: Math.round(estCost * 100) / 100,
-    avgKcalPerPersonDay: Math.round(kcalWeighted / adultEqTotal / 7),
-    totalMinutes,
     leftoverMeals,
-    preparations: planPreparations(slots, persons).preparations,
-    repeatCooks: planPreparations(slots, persons).repeatCooks,
+    preparations: prep.preparations,
+    repeatCooks: prep.repeatCooks,
     vegetarianDinners,
     reusedIngredients: [...ingredientUse.entries()]
       .filter(([, n]) => n >= 3)
@@ -1174,78 +1108,45 @@ export function planTotals(
   };
 }
 
-/* ---------------- Retailers (estimated until live integration) ---------------- */
+/* ---------------- Retailers: real quotes only (CR22-24) ----------------
+ * Verified 2026-12-27:
+ * - Picnic: real cart via the unofficial picnic-api library, only with
+ *   the user's own connected account (server-side, encrypted token).
+ * - Knuspr: official MCP exists but initialize without OAuth returns
+ *   401 Authentication required; no public price search without account.
+ * - REWE: public shop search returns products with empty article lists
+ *   (no prices without a chosen market/session); cart needs a logged-in
+ *   browser. No mTLS/APK certificates, no Cloudflare bypass.
+ * Therefore there is no cross-retailer price comparison until at least
+ * two real, sourced quotes exist. Invented factors are deleted. */
 
 export type RetailerId = "picnic" | "knuspr" | "rewe";
 export interface RetailerDef {
   id: RetailerId;
   name: string;
-  priceFactor: number;
-  deliveryFee: number;
-  minOrder: number;
-  integration: "official-mcp" | "none";
+  integration: "unofficial-account" | "official-mcp-oauth" | "handoff-only";
 }
-/** Estimated assumptions for comparison only — NOT live prices. See docs/PRD.md. */
 export const RETAILERS: RetailerDef[] = [
-  { id: "picnic", name: "Picnic", priceFactor: 0.98, deliveryFee: 0, minOrder: 35, integration: "none" },
-  { id: "knuspr", name: "Knuspr", priceFactor: 1.06, deliveryFee: 4.9, minOrder: 50, integration: "official-mcp" },
-  { id: "rewe", name: "REWE", priceFactor: 1.0, deliveryFee: 5.9, minOrder: 50, integration: "none" },
+  { id: "picnic", name: "Picnic", integration: "unofficial-account" },
+  { id: "knuspr", name: "Knuspr", integration: "official-mcp-oauth" },
+  { id: "rewe", name: "REWE", integration: "handoff-only" },
 ];
 
-function hashCode(s: string): number {
-  let h = 0;
-  for (let i = 0; i < s.length; i++) h = (Math.imul(h, 31) + s.charCodeAt(i)) | 0;
-  return Math.abs(h);
-}
-
-/** Deterministic per-item price variation so split-cart math is meaningful. */
-export function retailerItemPrice(item: ShoppingItem, retailer: RetailerDef): number {
-  const variation = 1 + ((hashCode(item.ingredientId + retailer.id) % 9) - 4) / 100; // ±4%
-  return Math.round(item.estCost * retailer.priceFactor * variation * 100) / 100;
-}
-
-export interface CartComparison {
-  retailer: RetailerDef;
-  itemsTotal: number;
-  deliveryFee: number;
-  total: number;
-  belowMinBy: number;
+/** A total actually returned by a retailer for this exact list. */
+export interface RetailerQuote {
+  retailer: RetailerId;
+  totalCents: number;
+  source: string;
+  retrievedAt: string;
 }
 export interface ComparisonResult {
-  carts: CartComparison[];
-  cheapest: RetailerId;
-  split: { pair: [RetailerId, RetailerId]; total: number; savesVsCheapest: number } | null;
+  carts: RetailerQuote[];
+  cheapest: RetailerId | null;
 }
-
-export function compareRetailers(items: ShoppingItem[]): ComparisonResult {
-  const buyable = items.filter((i) => i.packs > 0);
-  const carts = RETAILERS.map((retailer) => {
-    const itemsTotal = Math.round(buyable.reduce((a, i) => a + retailerItemPrice(i, retailer), 0) * 100) / 100;
-    return {
-      retailer,
-      itemsTotal,
-      deliveryFee: retailer.deliveryFee,
-      total: Math.round((itemsTotal + retailer.deliveryFee) * 100) / 100,
-      belowMinBy: Math.max(0, Math.round((retailer.minOrder - itemsTotal) * 100) / 100),
-    };
-  });
-  const cheapest = [...carts].sort((a, b) => a.total - b.total)[0];
-  let split: ComparisonResult["split"] = null;
-  for (let i = 0; i < RETAILERS.length; i++) {
-    for (let j = i + 1; j < RETAILERS.length; j++) {
-      const a = RETAILERS[i], b = RETAILERS[j];
-      const itemsTotal = buyable.reduce(
-        (acc, item) => acc + Math.min(retailerItemPrice(item, a), retailerItemPrice(item, b)),
-        0,
-      );
-      const total = Math.round((itemsTotal + a.deliveryFee + b.deliveryFee) * 100) / 100;
-      if (!split || total < split.total) {
-        split = { pair: [a.id, b.id], total, savesVsCheapest: Math.round((cheapest.total - total) * 100) / 100 };
-      }
-    }
-  }
-  if (split && split.savesVsCheapest <= 0) split = null;
-  return { carts, cheapest: cheapest.retailer.id, split };
+/** Compare only real quotes; with fewer than two there is no winner. */
+export function compareRetailerQuotes(quotes: RetailerQuote[]): ComparisonResult {
+  const carts = [...quotes].sort((a, b) => a.totalCents - b.totalCents);
+  return { carts, cheapest: carts.length >= 2 ? carts[0].retailer : null };
 }
 
 export function alternativesFor(
@@ -1254,8 +1155,8 @@ export function alternativesFor(
   settings: PlanSettings,
   limit = 4,
   personIds?: string[],
-): { recipe: Recipe; costDelta: number; kcalDelta: number }[] {
-  // Swap options for ONE variant: constraints of that group only (CR11).
+): { recipe: Recipe }[] {
+  void settings; // no sourced cost/kcal/time to rank swaps by (CR24)
   const group = personIds?.length
     ? persons.filter((p) => personIds.includes(p.id))
     : persons;
@@ -1263,10 +1164,6 @@ export function alternativesFor(
     ? slotVariants(slot, persons).find((v) =>
         v.personIds.some((id) => personIds.includes(id)))?.recipeId
     : slot.recipeId;
-  const current = allRecipes().find((r) => r.id === currentId);
-  const servings = personIds?.length
-    ? group.reduce((a, p) => a + adultEquivalent(p.age), 0) || 1
-    : slotServings(slot, persons) || 1;
   const kidGroup = group.some((p) => p.diets.includes("kid"));
   return allRecipes().filter(
     (r) => r.mealTypes.includes(slot.meal) && r.id !== currentId
@@ -1275,20 +1172,60 @@ export function alternativesFor(
   )
     .map((recipe) => ({
       recipe,
-      costDelta: Math.round((recipeCostPerServing(recipe) - (current ? recipeCostPerServing(current) : 0)) * servings * 100) / 100,
-      kcalDelta: recipe.kcal - (current?.kcal ?? 0),
       score:
-        (settings.objective === "lowCost" ? -recipeCostPerServing(recipe) * 3 : 0) +
-        (settings.objective === "lowCal" ? -recipe.kcal / 80 : 0) +
-        (settings.objective === "quick" ? -recipe.minutes / 10 : 0) -
-        recipe.minutes / 60 +
         (group.some((p) => p.diets.includes("lowMeat")) && hasMeat(recipe) ? -2.5 : 0) +
         (recipe.fastFood ? (slot.meal === "dinner" ? -8 : -2) : 0) +
-        (group.length && group.every((p) => p.diets.length === 0) && hasMeat(recipe) ? 0.7 : 0),
+        (group.length && group.every((p) => p.diets.length === 0) && hasMeat(recipe) ? 0.7 : 0) +
+        (recipe.source === "themealdb" ? 0.5 : 0),
     }))
     .sort((a, b) => b.score - a.score)
     .slice(0, limit)
-    .map(({ recipe, costDelta, kcalDelta }) => ({ recipe, costDelta, kcalDelta }));
+    .map(({ recipe }) => ({ recipe }));
+}
+
+/** CR18/CR19 repair of a saved plan: fixed meals always win over any
+ *  optimizer/leftover/swap result; same-day leftovers are invalid.
+ *  Returns repaired slots plus whether anything changed (UI regenerates
+ *  invalid leftover slots instead of silently keeping them). */
+export function enforceFixedMeals(
+  slots: PlanSlot[], fixedMeals: FixedMeal[],
+): { slots: PlanSlot[]; changed: boolean } {
+  let changed = false;
+  const out = slots.map((slot) => {
+    const fixed = fixedMeals.find((f) => f.day === slot.day && f.meal === slot.meal);
+    if (!fixed) return slot;
+    if (slot.fixedMealId === fixed.id && !slot.recipeId && !slot.variants?.length) return slot;
+    changed = true;
+    return {
+      ...slot,
+      recipeId: null,
+      variants: undefined,
+      locked: true,
+      skipped: fixed.preset === "eatingOut",
+      leftover: fixed.preset === "leftovers",
+      fixedMealId: fixed.id,
+      fixedBreakfast: undefined,
+    };
+  });
+  // A fixed meal that has no slot yet (plan predates it) gets one.
+  for (const fixed of fixedMeals) {
+    if (!out.some((s) => s.day === fixed.day && s.meal === fixed.meal)) {
+      changed = true;
+      out.push({
+        day: fixed.day, meal: fixed.meal, recipeId: null, locked: true,
+        skipped: fixed.preset === "eatingOut", servingsOverride: null,
+        leftover: fixed.preset === "leftovers", fixedMealId: fixed.id,
+      });
+    }
+  }
+  return { slots: out, changed };
+}
+
+export function planNeedsRepair(slots: PlanSlot[], fixedMeals: FixedMeal[]): boolean {
+  if (enforceFixedMeals(slots, fixedMeals).changed) return true;
+  return slots.some((slot) =>
+    (slot.variants ?? []).some((v) =>
+      v.leftover && v.leftoverFrom && v.leftoverFrom.day >= slot.day));
 }
 
 export const ALL_INGREDIENTS = INGREDIENTS;

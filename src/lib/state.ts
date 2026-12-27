@@ -1,4 +1,4 @@
-import { normalizePerson, type FixedMeal, type InventoryItem, type Person, type PlanSettings, type PlanSlot } from "./core";
+import { enforceFixedMeals, normalizePerson, objectiveAvailable, type FixedMeal, type InventoryItem, type Person, type PlanSettings, type PlanSlot } from "./core";
 import type { Recipe } from "./recipes";
 
 export interface HouseholdState {
@@ -58,7 +58,7 @@ export function demoState(): HouseholdState {
     role: "owner",
     persons: persons.map(normalizePerson),
     inventory,
-    settings: { objective: "zeroWaste", budget: 140, maxWeekdayMinutes: 40, vegetarianDays: 1, includeSnack: false, seed: 7 },
+    settings: { objective: "zeroWaste", budget: null, maxWeekdayMinutes: 40, vegetarianDays: 1, includeSnack: false, seed: 7 },
     slots: [],
     accepted: false,
     customItems: [],
@@ -106,17 +106,24 @@ export function normalizeState(raw: unknown): HouseholdState {
         return normalizePerson({ ...template, ...p });
       })
     : base.persons.map(normalizePerson);
+  const fixedMeals = Array.isArray(r.fixedMeals) ? r.fixedMeals : [];
+  const rawSlots = Array.isArray(r.slots) ? r.slots : [];
+  const settings = { ...base.settings, ...(r.settings ?? {}) };
+  // CR24: objectives without sourced data fall back honestly.
+  if (!objectiveAvailable(settings.objective)) settings.objective = "balanced";
+  settings.budget = null;
   return {
     ...base,
     ...r,
     persons,
     inventory: Array.isArray(r.inventory) ? r.inventory : base.inventory,
-    settings: { ...base.settings, ...(r.settings ?? {}) },
-    slots: Array.isArray(r.slots) ? r.slots : [],
+    settings,
+    // CR18: a saved plan that violates a fixed meal is repaired on load.
+    slots: enforceFixedMeals(rawSlots, fixedMeals).slots,
     customItems: Array.isArray(r.customItems) ? r.customItems : [],
     checked: Array.isArray(r.checked) ? r.checked : [],
     packOverrides: r.packOverrides ?? {},
-    fixedMeals: Array.isArray(r.fixedMeals) ? r.fixedMeals : [],
+    fixedMeals,
     externalRecipes: Array.isArray(r.externalRecipes) ? r.externalRecipes : [],
   };
 }

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  buildShoppingList, compareRetailers, generatePlan, planTotals, slotVariants,
+  buildShoppingList, compareRetailerQuotes, generatePlan, objectiveAvailable, planTotals, slotVariants,
   recipeAllowed, servingsFor, type Objective, type Person,
 } from "../src/lib/core";
 import { RECIPES, INGREDIENTS, ingredientById } from "../src/lib/recipes";
@@ -28,21 +28,18 @@ describe("catalogue", () => {
 });
 
 describe("optimizer", () => {
-  it("objectives produce visibly different plans", () => {
-    const plans = (["zeroWaste", "lowCost", "lowCal"] as Objective[]).map((o) =>
-      generatePlan({ persons: demo.persons, inventory: demo.inventory, settings: settings(o) })
-        .flatMap((s) => slotVariants(s, demo.persons).map((v) => v.recipeId)).join(","),
-    );
-    expect(new Set(plans).size).toBe(3);
-  });
-
-  it("lowCal plan has fewer kcal than lowCost plan; lowCost is not pricier than balanced by much", () => {
-    const totalsFor = (o: Objective) => planTotals(
-      generatePlan({ persons: demo.persons, inventory: demo.inventory, settings: settings(o) }),
-      demo.persons, demo.inventory,
-    );
-    expect(totalsFor("lowCal").avgKcalPerPersonDay).toBeLessThan(totalsFor("lowCost").avgKcalPerPersonDay);
-    expect(totalsFor("lowCost").estCost).toBeLessThanOrEqual(totalsFor("balanced").estCost + 5);
+  it("available objectives produce plans; no-source objectives are unavailable (CR24)", () => {
+    expect(objectiveAvailable("zeroWaste")).toBe(true);
+    expect(objectiveAvailable("balanced")).toBe(true);
+    // No sourced prices/kcal/times exist, so these must not pretend.
+    expect(objectiveAvailable("lowCost")).toBe(false);
+    expect(objectiveAvailable("lowCal")).toBe(false);
+    expect(objectiveAvailable("quick")).toBe(false);
+    const slots = generatePlan({ persons: demo.persons, inventory: demo.inventory, settings: settings("zeroWaste") });
+    const totals = planTotals(slots, demo.persons, demo.inventory);
+    expect(totals).not.toHaveProperty("estCost");
+    expect(totals).not.toHaveProperty("avgKcalPerPersonDay");
+    expect(totals).not.toHaveProperty("totalMinutes");
   });
 
   it("zeroWaste uses expiring inventory and plans leftovers", () => {
@@ -101,23 +98,21 @@ describe("shopping", () => {
     expect(withStock.length).toBeGreaterThan(0);
   });
 
-  it("retailer comparison totals include delivery and minimum logic", () => {
-    const slots = generatePlan({ persons: demo.persons, inventory: demo.inventory, settings: settings("balanced") });
-    const list = buildShoppingList(slots, demo.persons, demo.inventory);
-    const result = compareRetailers(list);
-    expect(result.carts).toHaveLength(3);
-    for (const cart of result.carts) {
-      expect(cart.total).toBeCloseTo(cart.itemsTotal + cart.deliveryFee, 2);
-      expect(cart.belowMinBy).toBe(Math.max(0, Math.round((cart.retailer.minOrder - cart.itemsTotal) * 100) / 100));
-    }
-    const cheapest = [...result.carts].sort((a, b) => a.total - b.total)[0];
-    expect(result.cheapest).toBe(cheapest.retailer.id);
-    if (result.split) expect(result.split.savesVsCheapest).toBeGreaterThan(0);
-  });
-
-  it("split is only suggested when it saves after double delivery", () => {
-    const tiny = buildShoppingList([], demo.persons, []);
-    expect(compareRetailers(tiny).split).toBeNull();
+  it("no invented retailer comparison: winner only from 2+ real quotes (CR23)", () => {
+    expect(compareRetailerQuotes([]).cheapest).toBeNull();
+    const one = compareRetailerQuotes([
+      { retailer: "picnic", totalCents: 5000, source: "picnic-cart", retrievedAt: "2026-12-27" },
+    ]);
+    expect(one.cheapest).toBeNull();
+    const two = compareRetailerQuotes([
+      { retailer: "picnic", totalCents: 5000, source: "picnic-cart", retrievedAt: "2026-12-27" },
+      { retailer: "knuspr", totalCents: 4500, source: "knuspr-mcp", retrievedAt: "2026-12-27" },
+    ]);
+    expect(two.cheapest).toBe("knuspr");
+    const list = buildShoppingList(
+      generatePlan({ persons: demo.persons, inventory: demo.inventory, settings: settings("balanced") }),
+      demo.persons, demo.inventory);
+    for (const item of list) expect(item).not.toHaveProperty("estCost");
   });
 });
 
