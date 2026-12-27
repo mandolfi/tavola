@@ -11,7 +11,8 @@ export const person = (id: string, name: string, portion = 1): Person =>
 export function initialState(): State {
   return {
     v: 1,
-    people: [person("a", "Adulto 1"), person("b", "Adulto 2"), person("c", "Bambino 1", 0.6), person("d", "Bambino 2", 0.6)],
+    // no built-in family: people are added in the app and live in the database
+    people: [],
     pantry: [],
     dishes: structuredClone([...STARTER_DISHES, ...NEW_DISHES]),
     rules: { fishMin: 1, fishMax: 2, legumeMin: 2, meatMax: 2, pastaMax: 3, burgerMax: 1, toastMax: 1, maxMinutes: 30, vegAlways: true, leftoverMin: 1 },

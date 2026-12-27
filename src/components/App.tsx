@@ -7,10 +7,10 @@ import { useStore } from "@/lib/store";
 import type { Locale } from "@/lib/types";
 import Login from "./Login";
 import Menu from "./Menu";
-import More from "./More";
+import More, { Family, Sharing } from "./More";
 import Pantry from "./Pantry";
 import Shopping from "./Shopping";
-import { LocaleContext } from "./ui";
+import { LocaleContext, Toggle } from "./ui";
 
 const TABS = ["home", "menu", "shop", "more"] as const;
 export type Tab = (typeof TABS)[number];
@@ -19,6 +19,10 @@ export default function App() {
   const { state, status, sync, local, inviteCode, update, reload } = useStore();
   const [tab, setTab] = useState<Tab>("home");
   const [locale, setLocale] = useState<Locale>("it");
+  // first run: stays open while people are being added, until "done"
+  const [setup, setSetup] = useState(false);
+  const empty = state?.people.length === 0;
+  useEffect(() => { if (empty) setSetup(true); }, [empty]);
   useEffect(() => {
     const saved = localStorage.getItem("tavola-lang") as Locale | null;
     if (saved && LOCALES.includes(saved)) setLocale(saved);
@@ -39,6 +43,22 @@ export default function App() {
 
   const makeMenu = () => { update((s) => newMenu(s, todayIso(), Date.now() % 100000)); setTab("menu"); };
   const props = { state, update };
+
+  if (setup || empty) {
+    return (
+      <LocaleContext.Provider value={locale}>
+        <main className="mx-auto max-w-md space-y-3 px-4 py-8">
+          <div className="flex gap-2">{LOCALES.map((l) => <Toggle key={l} on={locale === l} onClick={() => chooseLocale(l)}>{l.toUpperCase()}</Toggle>)}</div>
+          <h2>{t("welcome")}</h2>
+          <p className="text-ink/70">{t("welcomeHint")}</p>
+          <Family {...props} />
+          <button className="btn" disabled={!state.people.some((p) => p.name.trim())} onClick={() => setSetup(false)}>{t("done")}</button>
+          {/* a second account joins the existing family instead of creating one */}
+          {!local && <Sharing inviteCode={inviteCode} reload={reload} />}
+        </main>
+      </LocaleContext.Provider>
+    );
+  }
 
   return (
     <LocaleContext.Provider value={locale}>

@@ -3,7 +3,7 @@ import { addDays, nextSaturday } from "@/lib/dates";
 import { ingredientById } from "@/lib/ingredients";
 import { NEW_DISHES, STARTER_DISHES } from "@/lib/dishes";
 import { alternatives, canEat, makePlan, setDish, swapDays } from "@/lib/planner";
-import { initialState } from "@/lib/state";
+import { family } from "./family";
 import type { Plan, State } from "@/lib/types";
 
 const start = "2027-01-02"; // a Saturday
@@ -32,7 +32,7 @@ describe("dishes", () => {
 
 describe("menu", () => {
   it("gives everyone exactly one dish every evening and keeps the rules, for many seeds", () => {
-    const s = initialState();
+    const s = family();
     for (let seed = 0; seed < 25; seed++) {
       const plan = makePlan(s, start, seed);
       expect(plan.meals.map((m) => m.date)).toEqual([0, 1, 2, 3, 4, 5, 6].map((i) => addDays(start, i)));
@@ -55,14 +55,14 @@ describe("menu", () => {
   });
 
   it("cooks little: mostly one pan, with leftovers", () => {
-    const s = initialState();
+    const s = family();
     const plan = makePlan(s, start, 1);
     const pans = plan.meals.flatMap((m) => m.parts.filter((p) => !p.leftover)).length;
     expect(pans).toBeLessThanOrEqual(9);
   });
 
   it("varies the week: few leftover evenings, not mostly soup", () => {
-    const s = initialState();
+    const s = family();
     for (let seed = 0; seed < 25; seed++) {
       const plan = makePlan(s, start, seed);
       const leftovers = plan.meals.filter((m) => m.parts.some((p) => p.leftover)).length;
@@ -74,7 +74,7 @@ describe("menu", () => {
   });
 
   it("never serves a dislike or an allergen", () => {
-    const s = initialState();
+    const s = family();
     s.people[1].dislikes = ["salmon_fillet"];
     s.people[2].allergies = ["gluten"];
     for (let seed = 0; seed < 10; seed++) {
@@ -84,7 +84,7 @@ describe("menu", () => {
   });
 
   it("uses food that is about to expire", () => {
-    const s = initialState();
+    const s = family();
     s.pantry = [{ id: "x", ingredient: "salmon_fillet", name: "Salmone", qty: 500, useBy: addDays(start, 1) }];
     for (let seed = 0; seed < 5; seed++) {
       const plan = makePlan(s, start, seed);
@@ -93,7 +93,7 @@ describe("menu", () => {
   });
 
   it("respects who is away and a habitual evening", () => {
-    const s = initialState();
+    const s = family();
     s.people[0].home = [true, true, true, true, true, false, true]; // away on Saturdays
     s.fixed = { "6": "toast" }; // Sunday
     const plan = makePlan(s, start, 3);
@@ -102,7 +102,7 @@ describe("menu", () => {
   });
 
   it("keeps locked evenings and does not repeat last week when it can avoid it", () => {
-    const s = initialState();
+    const s = family();
     const first = makePlan(s, start, 1);
     first.meals[2].locked = true;
     const again = makePlan({ ...s, plan: first }, start, 99);
@@ -110,7 +110,7 @@ describe("menu", () => {
   });
 
   it("swaps one dish, moves days, and drops orphaned leftovers", () => {
-    const s = initialState();
+    const s = family();
     const plan = makePlan(s, start, 1);
     const [alt] = alternatives(s, plan, start, 0);
     expect(setDish(plan, start, 0, alt.id).meals[0].parts[0].dishId).toBe(alt.id);
@@ -121,7 +121,7 @@ describe("menu", () => {
   });
 
   it("says so when nobody can be fed instead of breaking", () => {
-    const s = initialState();
+    const s = family();
     s.dishes = [];
     expect(makePlan(s, start).meals[0]).toMatchObject({ parts: [], broken: ["nothing"] });
   });

@@ -6,11 +6,12 @@ import { makePlan } from "@/lib/planner";
 import { decryptToken, encryptToken } from "@/lib/picnic";
 import { shoppingList } from "@/lib/shopping";
 import { initialState, newMenu, rollover } from "@/lib/state";
+import { family } from "./family";
 import type { State } from "@/lib/types";
 
 const thursday = "2026-12-31", start = "2027-01-02";
 const oneDinner = (pantryQty: number): State => {
-  const s = initialState();
+  const s = family();
   s.pantry = pantryQty ? [{ id: "p", ingredient: "penne", name: "Penne", qty: pantryQty }, { id: "z", ingredient: "zucchini", name: "Zucchine", qty: pantryQty }] : [];
   s.plan = { start, approved: true, meals: [{ date: start, parts: [{ dishId: "pasta-zucchine", people: ["a", "b"] }] }] };
   return s;
@@ -53,13 +54,13 @@ describe("week to week", () => {
     expect(next.plan!.start).toBe(addDays(start, 7));
     expect(next.current!.start).toBe(start);
     expect(next.history).toEqual([{ start, dishIds: ["pasta-zucchine"] }]);
-    expect(newMenu(initialState(), thursday, 1).plan!.start).toBe(start);
+    expect(newMenu(family(), thursday, 1).plan!.start).toBe(start);
   });
 });
 
 describe("ideas and imports", () => {
   it("builds a prompt without names and reads the answer back", () => {
-    const s = initialState();
+    const s = family();
     s.people[0].name = "Zelda";
     s.people[0].dislikes = ["mushroom"];
     const prompt = ideaPrompt(s, "senza pasta");
@@ -77,20 +78,20 @@ describe("ideas and imports", () => {
       customRecipes: [{ name: "Riso mio", ingredientsText: "Riso 320 g", servings: 4, vegetable: true, incompatibleMembers: ["Uno"] }],
     });
     const enc = (t: string) => new TextEncoder().encode(t).buffer as ArrayBuffer;
-    const a = await importFile(initialState(), "tavola-export.json", enc(old));
+    const a = await importFile(family(), "tavola-export.json", enc(old));
     expect(a.added).toBe(1);
     expect(a.state.pantry[0]).toMatchObject({ ingredient: "spinach", qty: 500 });
     expect(a.state.people[0].home[6]).toBe(false);
     expect(a.state.dishes.at(-1)).toMatchObject({ name: "Riso mio", notFor: ["p1"], ingredients: [{ id: "rice", qty: 80 }] });
     const csv = "name,ingredients_list,servings,fish\nPesce nuovo,\"Filetto di merluzzo 600 g\",4,true\nPasta al tonno,,4,true\n";
-    const b = await importFile(initialState(), "libro.csv", enc(csv));
+    const b = await importFile(family(), "libro.csv", enc(csv));
     expect(b.added).toBe(1);
     expect(b.state.dishes.at(-1)!.tags).toEqual(["fish"]);
   });
 
   it("keeps diets and hand-written dislikes when importing", async () => {
     const old = JSON.stringify({ persons: [{ id: "p", name: "Due", age: 40, diets: ["vegetarian", "lactoseFree"], allergies: ["nuts"], dislikes: ["funghi"] }] });
-    const { state } = await importFile(initialState(), "x.json", new TextEncoder().encode(old).buffer as ArrayBuffer);
+    const { state } = await importFile(family(), "x.json", new TextEncoder().encode(old).buffer as ArrayBuffer);
     expect(state.people[0].dislikes).toEqual(expect.arrayContaining(["mushroom", "ham", "salmon_fillet"]));
     expect(state.people[0].allergies.sort()).toEqual(["milk", "tree_nuts"]);
   });
@@ -114,7 +115,7 @@ describe("data saved by the previous app", () => {
 
   it("is converted with family, habits and pantry", () => {
     expect(isOldState(old)).toBe(true);
-    const s = importOld(initialState(), old);
+    const s = importOld(family(), old);
     expect(s.people.map((p) => p.name)).toEqual(["Uno", "Due"]);
     expect(s.people[0].home).toEqual([true, true, true, true, true, false, false]);
     expect(s.people[0].breakfast).toEqual([{ id: "oats", qty: 50 }]);
@@ -125,10 +126,14 @@ describe("data saved by the previous app", () => {
   });
 
   it("uses a fixed dinner only on its evening", () => {
-    const s = importOld(initialState(), old);
+    const s = importOld(family(), old);
     for (let seed = 0; seed < 10; seed++) {
       const meals = makePlan(s, "2027-01-02", seed).meals;
       expect(meals.map((m) => m.parts.some((p) => p.dishId === "fixed-frozenPizza"))).toEqual([true, false, false, false, false, false, false]);
     }
   });
+});
+
+it("ships without any person", () => {
+  expect(initialState().people).toEqual([]);
 });

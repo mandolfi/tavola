@@ -10,7 +10,7 @@ import { Amounts, FoodSearch, Toggle, uid, useT, type Props } from "./ui";
 
 const toggle = <T,>(list: T[], x: T) => list.includes(x) ? list.filter((y) => y !== x) : [...list, x];
 
-interface Account { inviteCode: string | null; reload: () => Promise<void> }
+export interface Account { inviteCode: string | null; reload: () => Promise<void> }
 type SettingsProps = Props & { locale: Locale; setLocale: (l: Locale) => void; account: Account | null };
 
 export default function More(props: SettingsProps) {
@@ -103,7 +103,7 @@ function Editor({ state, initial, onSave, onCancel, onRemove }: { state: State; 
   );
 }
 
-function Family({ state, update }: Props) {
+export function Family({ state, update }: Props) {
   const { t, food, locale } = useT();
   const [open, setOpen] = useState<string | null>(null);
   const patch = (id: string, p: Partial<Person>) => update((s) => ({ ...s, people: s.people.map((x) => x.id === id ? { ...x, ...p } : x) }));
@@ -195,7 +195,7 @@ function Settings({ state, update, locale, setLocale, account }: SettingsProps) 
   );
 }
 
-function Sharing({ inviteCode, reload }: Account) {
+export function Sharing({ inviteCode, reload }: Account) {
   const { t } = useT();
   const [code, setCode] = useState("");
   const [bad, setBad] = useState(false);
