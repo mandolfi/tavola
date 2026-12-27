@@ -13,11 +13,11 @@ export default function DemoPlanner({ locale }: { locale: Locale }) {
   const slots = useMemo(
     () => generatePlan({
       persons: demo.persons, inventory: demo.inventory,
-      settings: { ...demo.settings, objective, seed: 11 },
+      settings: { ...demo.settings, objective, seed: 11 }, fixedMeals: demo.fixedMeals,
     }),
     [demo, objective],
   );
-  const totals = useMemo(() => planTotals(slots, demo.persons, demo.inventory), [slots, demo]);
+  const totals = useMemo(() => planTotals(slots, demo.persons, demo.inventory, demo.fixedMeals), [slots, demo]);
   const recipeName = (id: string | null) => RECIPES.find((r) => r.id === id)?.names[locale] ?? "—";
 
   return (

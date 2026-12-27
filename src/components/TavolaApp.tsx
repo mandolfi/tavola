@@ -3,17 +3,20 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
-  ALL_INGREDIENTS, MEALS, alternativesFor, buildShoppingList, compareRetailers,
+  ALL_INGREDIENTS, BREAKFAST_PRESETS, FIXED_MEAL_PRESETS, MEALS, alternativesFor,
+  buildShoppingList, compareRetailers,
   expandPresence, generatePlan, normalizePerson, planTotals, presencePattern,
   presentPersons, servingsFor,
-  type Diet, type InventoryItem, type Locale, type MealType, type Objective,
+  type BreakfastPreset, type Diet, type FixedItem, type FixedMeal,
+  type FixedMealPreset, type InventoryItem, type Locale, type MealType, type Objective,
   type Person, type PlanSlot, type RetailerId, type ShoppingItem,
 } from "@/lib/core";
 import { RECIPES, ingredientById } from "@/lib/recipes";
 import { demoState, emptyState, normalizeState, type HouseholdState } from "@/lib/state";
 import {
   CATALOG, CATALOG_CATEGORIES, EXPIRY_BUCKETS, bucketForDate, catalogById,
-  catalogInCategory, expiryDateFor, searchCatalog,
+  catalogInCategory, expiryDateFor, frequentEntries, searchCatalog, subgroupOf,
+  subgroupsInCategory,
   type CatalogCategory, type CatalogEntry, type ExpiryBucket,
 } from "@/lib/catalog";
 import { t, type DictKey } from "@/lib/i18n";
@@ -21,7 +24,7 @@ import { authClient } from "@/lib/auth/client";
 import { SHOP_URLS } from "@/lib/retailers";
 
 const OBJECTIVES: Objective[] = ["zeroWaste", "lowCost", "lowCal", "balanced", "quick"];
-const DIETS: Diet[] = ["vegan", "vegetarian", "lowMeat", "glutenFree", "lowCal", "highProtein", "lactoseFree", "halal", "kosher"];
+const DIETS: Diet[] = ["kid", "vegan", "vegetarian", "lowMeat", "glutenFree", "lowCal", "highProtein", "lactoseFree", "halal", "kosher"];
 const ALLERGENS: Record<Locale, Record<string, string>> = {
   en: { gluten: "Gluten", milk: "Milk", egg: "Egg", tree_nuts: "Tree nuts", peanut: "Peanut", soy: "Soy", fish: "Fish", shellfish: "Shellfish", sesame: "Sesame", mustard: "Mustard" },
   it: { gluten: "Glutine", milk: "Latte", egg: "Uova", tree_nuts: "Frutta a guscio", peanut: "Arachidi", soy: "Soia", fish: "Pesce", shellfish: "Crostacei", sesame: "Sesamo", mustard: "Senape" },
@@ -100,25 +103,25 @@ export default function TavolaApp({ locale, authConfigured }: { locale: Locale; 
   const slots = useMemo(() => {
     if (!state) return [];
     if (state.slots.length) return state.slots;
-    return generatePlan({ persons: state.persons, inventory: state.inventory, settings: state.settings });
+    return generatePlan({ persons: state.persons, inventory: state.inventory, settings: state.settings, fixedMeals: state.fixedMeals });
   }, [state]);
 
   useEffect(() => {
     if (state && state.onboarded && !state.slots.length) {
-      update((s) => ({ ...s, slots: generatePlan({ persons: s.persons, inventory: s.inventory, settings: s.settings }) }));
+      update((s) => ({ ...s, slots: generatePlan({ persons: s.persons, inventory: s.inventory, settings: s.settings, fixedMeals: s.fixedMeals }) }));
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [state?.onboarded]);
 
   if (!state) return <main className="p-10 text-center">{t(locale, "common.loading")}</main>;
 
-  const totals = planTotals(slots, state.persons, state.inventory);
+  const totals = planTotals(slots, state.persons, state.inventory, state.fixedMeals);
   const recipeOf = (slot: PlanSlot) => RECIPES.find((r) => r.id === slot.recipeId);
 
   const regenerate = (settings = state.settings) =>
     update((s) => ({
       ...s, settings, accepted: false,
-      slots: generatePlan({ persons: s.persons, inventory: s.inventory, settings, existing: s.slots }),
+      slots: generatePlan({ persons: s.persons, inventory: s.inventory, settings, existing: s.slots, fixedMeals: s.fixedMeals }),
     }));
 
   const patchSlot = (target: PlanSlot, patch: Partial<PlanSlot>) =>
@@ -230,21 +233,30 @@ export default function TavolaApp({ locale, authConfigured }: { locale: Locale; 
             </div>
           </div>
 
+          <FixedMealsEditor locale={locale} state={state} update={update}
+            onChange={() => regenerate()} />
+
           <div className="mt-5 grid gap-4 lg:grid-cols-7 md:grid-cols-2">
             {[0, 1, 2, 3, 4, 5, 6].map((day) => (
               <div key={day} className="card p-3">
                 <h2 className="font-display text-lg text-deepgreen">{t(locale, `day.${day}` as DictKey)}</h2>
                 {slots.filter((s) => s.day === day).map((slot) => {
                   const recipe = recipeOf(slot);
+                  const fixed = state.fixedMeals.find((f) => f.id === slot.fixedMealId);
+                  const breakfastPeople = slot.fixedBreakfast
+                    ? presentPersons(state.persons, slot.day, "breakfast") : [];
                   return (
                     <button key={slot.meal} onClick={() => setSelected(slot)}
                       className="mt-2 block w-full rounded-2xl bg-parchment/70 p-3 text-left transition hover:bg-parchment">
                       <span className="text-[11px] font-bold uppercase tracking-wide text-olive">
                         {t(locale, `meal.${slot.meal}` as DictKey)}
-                        {slot.locked ? " 🔒" : ""}{slot.leftover ? ` · ${t(locale, "meal.leftover")}` : ""}
+                        {slot.fixedMealId || slot.fixedBreakfast ? ` · ${t(locale, "fixed.badge")}` : slot.locked ? " 🔒" : ""}{slot.leftover && !slot.fixedMealId ? ` · ${t(locale, "meal.leftover")}` : ""}
                       </span>
                       <span className="block text-sm font-semibold leading-snug">
-                        {slot.skipped ? t(locale, "meal.out") : recipe?.names[locale] ?? "—"}
+                        {slot.fixedBreakfast
+                          ? breakfastPeople.map((p) => `${p.name || "—"}: ${t(locale, `breakfast.${p.breakfast?.preset ?? "milkCereals"}` as DictKey)}`).join(" · ") || "—"
+                          : fixed ? t(locale, `fixed.${fixed.preset}` as DictKey)
+                          : slot.skipped ? t(locale, "meal.out") : recipe?.names[locale] ?? "—"}
                       </span>
                       {recipe && !slot.skipped && (
                         <span className="mt-1 block text-xs text-ink/55">
@@ -365,13 +377,22 @@ function MealDetail({ locale, slot, state, onClose, patchSlot }: {
               {slot.leftover ? ` · ${t(locale, "meal.leftover")}` : ""}
             </div>
             <h2 className="font-display text-2xl text-deepgreen">
-              {slot.skipped ? t(locale, "meal.out") : recipe?.names[locale]}
+              {slot.fixedBreakfast
+                ? presentPersons(state.persons, slot.day, "breakfast")
+                    .map((p) => `${p.name || "—"}: ${t(locale, `breakfast.${p.breakfast?.preset ?? "milkCereals"}` as DictKey)}`).join(" · ")
+                : slot.fixedMealId
+                  ? t(locale, `fixed.${state.fixedMeals.find((f) => f.id === slot.fixedMealId)?.preset ?? "custom"}` as DictKey)
+                  : slot.skipped ? t(locale, "meal.out") : recipe?.names[locale]}
             </h2>
+            {(slot.fixedBreakfast || slot.fixedMealId) && (
+              <p className="mt-1 font-semibold text-olive">{t(locale, "fixed.badge")}</p>
+            )}
             {recipe && <p className="text-sm text-ink/60">{recipe.minutes} {t(locale, "meal.minutes")} · {recipe.kcal} kcal · {recipe.protein}g protein</p>}
           </div>
           <button onClick={onClose} className="btn-ghost !px-3 !py-1" aria-label={t(locale, "meal.close")}>✕</button>
         </div>
 
+        {!slot.fixedBreakfast && !slot.fixedMealId && (
         <div className="mt-4 flex flex-wrap items-center gap-2">
           <span className="text-sm font-semibold">{t(locale, "meal.servings")}</span>
           <Stepper label={t(locale, "meal.servings")} value={servings} min={0} max={12} step={0.5}
@@ -383,6 +404,7 @@ function MealDetail({ locale, slot, state, onClose, patchSlot }: {
             {slot.skipped ? t(locale, "meal.unskip") : t(locale, "meal.skip")}
           </button>
         </div>
+        )}
 
         {recipe && !slot.skipped && (
           <>
@@ -405,6 +427,7 @@ function MealDetail({ locale, slot, state, onClose, patchSlot }: {
           </>
         )}
 
+        {!slot.fixedBreakfast && !slot.fixedMealId && (<>
         <h3 className="mt-6 font-semibold text-deepgreen">{t(locale, "meal.alternatives")}</h3>
         <div className="mt-2 space-y-2">
           {alternatives.map(({ recipe: alt, costDelta, kcalDelta }) => (
@@ -420,7 +443,122 @@ function MealDetail({ locale, slot, state, onClose, patchSlot }: {
             </button>
           ))}
         </div>
+        </>)}
       </div>
+    </div>
+  );
+}
+
+
+function CustomItemsPicker({ locale, items, onChange }: {
+  locale: Locale; items: FixedItem[]; onChange: (items: FixedItem[]) => void;
+}) {
+  const [query, setQuery] = useState("");
+  const q = query.trim().toLowerCase();
+  const results = q
+    ? ALL_INGREDIENTS.filter((i) => Object.values(i.names).some((n) => n.toLowerCase().includes(q))).slice(0, 12)
+    : [];
+  const toggle = (id: string) => {
+    if (items.some((i) => i.ingredientId === id)) {
+      onChange(items.filter((i) => i.ingredientId !== id));
+    } else {
+      const def = ingredientById.get(id)!;
+      const qty = def.unit === "pc" ? 1 : def.unit === "ml" ? 200 : 100;
+      onChange([...items, { ingredientId: id, qty }]);
+    }
+  };
+  return (
+    <div className="mt-2">
+      <input className="input" placeholder={`🔎 ${t(locale, "home.search")}`} value={query}
+        aria-label={t(locale, "home.search")} onChange={(e) => setQuery(e.target.value)} />
+      <div className="mt-2 flex flex-wrap gap-2">
+        {items.map((i) => (
+          <button key={i.ingredientId} className="chip chip-on min-h-11 !px-3.5"
+            onClick={() => toggle(i.ingredientId)}>
+            ✓ {ingredientById.get(i.ingredientId)?.names[locale]} · {fmtQty(i.qty, ingredientById.get(i.ingredientId)?.unit ?? "g")} ✕
+          </button>
+        ))}
+        {results.filter((r) => !items.some((i) => i.ingredientId === r.id)).map((r) => (
+          <button key={r.id} className="chip min-h-11 !px-3.5" onClick={() => toggle(r.id)}>
+            + {r.names[locale]}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function FixedMealsEditor({ locale, state, update, onChange }: {
+  locale: Locale; state: HouseholdState;
+  update: (fn: (s: HouseholdState) => HouseholdState) => void; onChange: () => void;
+}) {
+  const [day, setDay] = useState(5);
+  const [meal, setMeal] = useState<MealType>("dinner");
+  const [preset, setPreset] = useState<FixedMealPreset>("frozenPizza");
+  const [items, setItems] = useState<FixedItem[]>([]);
+  const save = (fixedMeals: FixedMeal[]) => {
+    update((s) => ({ ...s, fixedMeals, accepted: false }));
+    setTimeout(onChange, 0);
+  };
+  return (
+    <div className="card mt-5 p-5">
+      <h2 className="font-display text-xl text-deepgreen">{t(locale, "fixed.title")}</h2>
+      <p className="text-sm text-ink/70">{t(locale, "fixed.sub")}</p>
+      {state.fixedMeals.length === 0
+        ? <p className="mt-2 text-sm text-ink/55">{t(locale, "fixed.none")}</p>
+        : (
+          <ul className="mt-3 space-y-2">
+            {state.fixedMeals.map((f) => (
+              <li key={f.id} className="flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-parchment/70 px-3 py-2">
+                <span className="font-semibold">
+                  {t(locale, `day.${f.day}` as DictKey)} · {t(locale, `meal.${f.meal}` as DictKey)} — {t(locale, `fixed.${f.preset}` as DictKey)}
+                </span>
+                <button className="chip min-h-10 !px-3"
+                  onClick={() => save(state.fixedMeals.filter((x) => x.id !== f.id))}>
+                  {t(locale, "fixed.remove")}
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+      <div className="mt-4 flex flex-wrap gap-1.5" role="group" aria-label={t(locale, "fixed.title")}>
+        {[0, 1, 2, 3, 4, 5, 6].map((d) => (
+          <button key={d} aria-pressed={day === d}
+            className={`chip min-h-11 !px-3 font-bold ${day === d ? "chip-on" : ""}`}
+            onClick={() => setDay(d)}>
+            {t(locale, "family.dayShort").split(",")[d]}
+          </button>
+        ))}
+        {(["lunch", "dinner"] as MealType[]).map((m) => (
+          <button key={m} aria-pressed={meal === m}
+            className={`chip min-h-11 !px-3.5 font-bold ${meal === m ? "chip-on" : ""}`}
+            onClick={() => setMeal(m)}>
+            {t(locale, `meal.${m}` as DictKey)}
+          </button>
+        ))}
+      </div>
+      <div className="mt-2 flex flex-wrap gap-1.5">
+        {FIXED_MEAL_PRESETS.map((f) => (
+          <button key={f.id} aria-pressed={preset === f.id}
+            className={`chip min-h-11 !px-3.5 !py-2 ${preset === f.id ? "chip-on" : ""}`}
+            onClick={() => setPreset(f.id)}>
+            {t(locale, `fixed.${f.id}` as DictKey)}
+          </button>
+        ))}
+      </div>
+      {preset === "custom" && (
+        <>
+          <p className="mt-2 text-sm text-ink/60">{t(locale, "fixed.customHint")}</p>
+          <CustomItemsPicker locale={locale} items={items} onChange={setItems} />
+        </>
+      )}
+      <button className="btn-primary mt-4 !px-5 !py-2.5"
+        onClick={() => save([
+          ...state.fixedMeals.filter((f) => !(f.day === day && f.meal === meal)),
+          { id: uid(), day, meal, preset, items: preset === "custom" ? items : undefined },
+        ])}>
+        + {t(locale, "fixed.add")}
+      </button>
     </div>
   );
 }
@@ -429,6 +567,8 @@ function HomeTab({ locale, state, update }: {
   locale: Locale; state: HouseholdState; update: (fn: (s: HouseholdState) => HouseholdState) => void;
 }) {
   const [category, setCategory] = useState<CatalogCategory | null>(null);
+  const [subgroup, setSubgroup] = useState<string | null>(null);
+  const [lastAdded, setLastAdded] = useState<{ itemId: string; name: string; location: InventoryItem["location"] } | null>(null);
   const [query, setQuery] = useState("");
   const [entry, setEntry] = useState<CatalogEntry | null>(null);
   const [customName, setCustomName] = useState<string | null>(null);
@@ -438,7 +578,9 @@ function HomeTab({ locale, state, update }: {
   const [bucket, setBucket] = useState<ExpiryBucket>("nextWeek");
   const [addedId, setAddedId] = useState<string | null>(null);
 
-  const results = query.trim() ? searchCatalog(query) : category ? catalogInCategory(category) : [];
+  const frequent = frequentEntries(state.inventory);
+  const groups = category ? subgroupsInCategory(category, locale) : [];
+  const visibleGroups = subgroup ? groups.filter((g) => g.subgroup.id === subgroup) : groups;
 
   const pick = (e: CatalogEntry) => {
     setEntry(e); setCustomName(null);
@@ -472,7 +614,17 @@ function HomeTab({ locale, state, update }: {
     if (unitChoice === "big") item.qty = qty * 1000;
     update((s) => ({ ...s, inventory: [...s.inventory, item] }));
     setAddedId(entry?.id ?? customName);
+    setLastAdded({ itemId: item.id, name: item.name, location });
   };
+
+  const entryChip = (e: CatalogEntry) => (
+    <button key={e.id} aria-pressed={entry?.id === e.id}
+      className={`chip min-h-11 !px-3.5 !py-2 ${entry?.id === e.id ? "chip-on" : ""} ${addedId === e.id ? "!border-olive !bg-olive/15 font-bold" : ""}`}
+      onClick={() => pick(e)}>
+      <span aria-hidden>{subgroupOf(e).icon}</span>
+      {addedId === e.id ? "✓ " : ""}{e.names[locale]}
+    </button>
+  );
 
   const daysLeft = (iso: string) =>
     Math.round((new Date(iso + "T12:00:00").getTime() - new Date().setHours(12, 0, 0, 0)) / 86400000);
@@ -483,10 +635,29 @@ function HomeTab({ locale, state, update }: {
         <h1 className="font-display text-2xl text-deepgreen">{t(locale, "home.title")}</h1>
         <p className="text-ink/70">{t(locale, "home.pickCategory")}</p>
 
+        <div className="mt-4">
+          <input className="input !py-3 text-base" placeholder={`🔎 ${t(locale, "home.search")}`} value={query}
+            aria-label={t(locale, "home.search")}
+            onChange={(e) => setQuery(e.target.value)} />
+        </div>
+
+        {lastAdded && (
+          <p role="status" className="pop-in mt-3 rounded-2xl bg-olive/15 px-4 py-3 font-bold text-deepgreen ring-1 ring-olive">
+            {t(locale, "home.addedBanner", { name: lastAdded.name, where: t(locale, `home.${lastAdded.location}` as DictKey) })}
+          </p>
+        )}
+
+        {!query.trim() && frequent.length > 0 && (
+          <div className="mt-4">
+            <h2 className="text-sm font-bold text-deepgreen">{t(locale, "home.frequent")}</h2>
+            <div className="mt-2 flex flex-wrap gap-2">{frequent.map(entryChip)}</div>
+          </div>
+        )}
+
         <div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4">
           {CATALOG_CATEGORIES.map((c) => (
             <button key={c.id} aria-pressed={category === c.id && !query}
-              onClick={() => { setCategory(c.id); setQuery(""); }}
+              onClick={() => { setCategory(c.id); setSubgroup(null); setQuery(""); }}
               className={`flex min-h-14 items-center gap-2 rounded-2xl px-3 py-2 text-left ring-1 transition ${
                 category === c.id && !query ? "bg-deepgreen text-cream ring-deepgreen" : "bg-parchment/70 ring-sand hover:bg-parchment"}`}>
               <span className="text-xl" aria-hidden>{c.icon}</span>
@@ -500,22 +671,10 @@ function HomeTab({ locale, state, update }: {
           ))}
         </div>
 
-        <div className="mt-4">
-          <input className="input" placeholder={t(locale, "home.search")} value={query}
-            aria-label={t(locale, "home.search")}
-            onChange={(e) => setQuery(e.target.value)} />
-        </div>
-
-        {(category || query.trim()) && (
+        {query.trim() ? (
           <div className="mt-3 flex flex-wrap gap-2">
-            {results.map((e) => (
-              <button key={e.id} aria-pressed={entry?.id === e.id}
-                className={`chip min-h-11 !px-3.5 !py-2 ${entry?.id === e.id ? "chip-on" : ""} ${addedId === e.id ? "!border-olive" : ""}`}
-                onClick={() => pick(e)}>
-                {addedId === e.id ? "✓ " : ""}{e.names[locale]}
-              </button>
-            ))}
-            {query.trim() && results.length === 0 && (
+            {searchCatalog(query).map(entryChip)}
+            {searchCatalog(query).length === 0 && (
               <span className="flex flex-wrap items-center gap-2 text-sm text-ink/65">
                 {t(locale, "home.noResults")}
                 <button className="chip min-h-11 !px-3.5 !py-2" onClick={() => pickCustom(query.trim())}>
@@ -523,6 +682,32 @@ function HomeTab({ locale, state, update }: {
                 </button>
               </span>
             )}
+          </div>
+        ) : category && (
+          <div className="mt-4">
+            <div className="flex flex-wrap gap-1.5" role="group" aria-label={t(locale, `cat.${category}` as DictKey)}>
+              <button aria-pressed={subgroup === null}
+                className={`chip min-h-11 !px-3.5 !py-2 font-bold ${subgroup === null ? "chip-on" : ""}`}
+                onClick={() => setSubgroup(null)}>
+                {t(locale, "home.allSubgroups")}
+              </button>
+              {groups.map(({ subgroup: g, entries }) => (
+                <button key={g.id} aria-pressed={subgroup === g.id}
+                  className={`chip min-h-11 !px-3.5 !py-2 font-bold ${subgroup === g.id ? "chip-on" : ""}`}
+                  onClick={() => setSubgroup(subgroup === g.id ? null : g.id)}>
+                  <span aria-hidden>{g.icon}</span> {g.names[locale]}
+                  <span className="text-xs opacity-70">{entries.length}</span>
+                </button>
+              ))}
+            </div>
+            {visibleGroups.map(({ subgroup: g, entries }) => (
+              <div key={g.id} className="mt-4">
+                <h3 className="text-sm font-bold uppercase tracking-wide text-ink/55">
+                  <span aria-hidden>{g.icon}</span> {g.names[locale]}
+                </h3>
+                <div className="mt-2 flex flex-wrap gap-2">{entries.map(entryChip)}</div>
+              </div>
+            ))}
           </div>
         )}
 
@@ -600,7 +785,7 @@ function HomeTab({ locale, state, update }: {
                 const d = daysLeft(item.expiresOn);
                 const b = item.expiryBucket ?? bucketForDate(item.expiresOn);
                 return (
-                  <li key={item.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
+                  <li key={item.id} className={`flex flex-wrap items-center justify-between gap-2 rounded-xl px-2 py-2 ${lastAdded?.itemId === item.id ? "pop-in bg-olive/15 ring-1 ring-olive" : ""}`}>
                     <span className="min-w-0">
                       <span className="font-semibold">{itemName(locale, item)}</span>
                       <span className="ml-2 text-sm text-ink/60">
@@ -635,18 +820,47 @@ function FamilyTab({ locale, state, update }: {
 }) {
   const patchPerson = (id: string, patch: Partial<Person>) =>
     update((s) => ({ ...s, slots: [], accepted: false, persons: s.persons.map((p) => (p.id === id ? { ...p, ...patch } : p)) }));
+  const [justAddedId, setJustAddedId] = useState<string | null>(null);
+  const cardRefs = useRef(new Map<string, HTMLDivElement>());
+  const nameRefs = useRef(new Map<string, HTMLInputElement>());
+  useEffect(() => {
+    if (!justAddedId) return;
+    const timer = setTimeout(() => {
+      cardRefs.current.get(justAddedId)?.scrollIntoView({ behavior: "smooth", block: "center" });
+      nameRefs.current.get(justAddedId)?.focus({ preventScroll: true });
+    }, 80);
+    return () => clearTimeout(timer);
+  }, [justAddedId, state.persons.length]);
+  const addPerson = () => {
+    const id = uid();
+    update((s) => ({
+      ...s, persons: [...s.persons, normalizePerson({
+        id, name: "", age: 30, likes: [], dislikes: [], diets: [], allergies: [],
+        presence: { breakfast: [true, true], lunch: [true, true], dinner: [true, true], snack: [false, true] },
+      })],
+    }));
+    setJustAddedId(id);
+  };
 
   return (
     <section className="mt-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="font-display text-3xl text-deepgreen">{t(locale, "family.title")}</h1>
-        <button className="btn-ghost" onClick={() => update((s) => ({
-          ...s, persons: [...s.persons, normalizePerson({
-            id: uid(), name: "", age: 30, likes: [], dislikes: [], diets: [], allergies: [],
-            presence: { breakfast: [true, true], lunch: [true, true], dinner: [true, true], snack: [false, true] },
-          })],
-        }))}>{t(locale, "family.addPerson")}</button>
+        <h1 className="font-display text-3xl text-deepgreen">
+          {t(locale, "family.title")}
+          <span className="ml-2 align-middle text-base font-semibold text-ink/55">
+            {t(locale, "family.count", { n: state.persons.length })}
+          </span>
+        </h1>
+        <button className="btn-primary !px-5 !py-2.5" onClick={addPerson}>
+          + {t(locale, "family.addPerson")}
+        </button>
       </div>
+
+      {justAddedId && state.persons.some((p) => p.id === justAddedId) && (
+        <p role="status" className="pop-in mt-4 rounded-2xl bg-olive/15 px-4 py-3 font-bold text-deepgreen ring-1 ring-olive">
+          {t(locale, "family.addedBanner")}
+        </p>
+      )}
 
       <div className="card mt-4 p-5">
         <h2 className="font-semibold text-deepgreen">{t(locale, "family.invite")}</h2>
@@ -662,11 +876,20 @@ function FamilyTab({ locale, state, update }: {
 
       <div className="mt-4 grid gap-4 lg:grid-cols-2">
         {state.persons.map((person) => (
-          <div key={person.id} className="card p-5">
+          <div key={person.id}
+            ref={(el) => { if (el) cardRefs.current.set(person.id, el); else cardRefs.current.delete(person.id); }}
+            className={`card scroll-mt-24 p-5 ${justAddedId === person.id ? "pop-in !ring-4 !ring-olive" : ""}`}>
+            {justAddedId === person.id && (
+              <span className="mb-3 inline-block rounded-full bg-olive px-3 py-1 text-xs font-bold uppercase tracking-wide text-white">
+                ✓ {t(locale, "family.newPerson")}
+              </span>
+            )}
             <div className="flex flex-wrap items-end gap-3">
               <div className="min-w-40 flex-1">
                 <label className="label" htmlFor={`name-${person.id}`}>{t(locale, "family.name")}</label>
                 <input id={`name-${person.id}`} className="input" value={person.name}
+                  ref={(el) => { if (el) nameRefs.current.set(person.id, el); else nameRefs.current.delete(person.id); }}
+                  placeholder={t(locale, "family.namePlaceholder")}
                   onChange={(e) => patchPerson(person.id, { name: e.target.value })} />
               </div>
               <div>
@@ -713,6 +936,28 @@ function FamilyTab({ locale, state, update }: {
                 );
               })}
             </div>
+
+            <h3 className="mt-4 text-sm font-bold text-deepgreen">{t(locale, "breakfast.title")}</h3>
+            <div className="mt-2 flex flex-wrap gap-2">
+              {BREAKFAST_PRESETS.map((b) => {
+                const on = (person.breakfast?.preset ?? "milkCereals") === b.id;
+                return (
+                  <button key={b.id} aria-pressed={on} className={`chip min-h-11 !px-3.5 !py-2 ${on ? "chip-on" : ""}`}
+                    onClick={() => patchPerson(person.id, {
+                      breakfast: { preset: b.id as BreakfastPreset, items: person.breakfast?.items },
+                    })}>
+                    {t(locale, `breakfast.${b.id}` as DictKey)}
+                  </button>
+                );
+              })}
+            </div>
+            {person.breakfast?.preset === "custom" && (
+              <>
+                <p className="mt-2 text-sm text-ink/60">{t(locale, "breakfast.customHint")}</p>
+                <CustomItemsPicker locale={locale} items={person.breakfast.items ?? []}
+                  onChange={(items) => patchPerson(person.id, { breakfast: { preset: "custom", items } })} />
+              </>
+            )}
 
             <h3 className="mt-4 text-sm font-bold text-deepgreen">{t(locale, "family.presence")}</h3>
             <p className="text-xs text-ink/55">{t(locale, "family.presenceSub")}</p>
@@ -850,8 +1095,8 @@ function ShoppingTab({ locale, state, slots, update, goWeek }: {
   const [copied, setCopied] = useState(false);
 
   const baseItems = useMemo(
-    () => buildShoppingList(slots, state.persons, state.inventory),
-    [slots, state.persons, state.inventory],
+    () => buildShoppingList(slots, state.persons, state.inventory, state.fixedMeals),
+    [slots, state.persons, state.inventory, state.fixedMeals],
   );
   const items: ShoppingItem[] = baseItems.map((item) => {
     const packs = state.packOverrides[item.ingredientId] ?? item.packs;
