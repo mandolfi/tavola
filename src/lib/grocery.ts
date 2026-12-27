@@ -6,7 +6,7 @@
 // textual ingredients stay textual and are declared as such.
 import {
   STAPLE_IDS, adultEquivalent, breakfastItems, buildShoppingList,
-  fixedMealItems, isPresent, recipeById, servingsFor, slotVariants,
+  fixedMealItems, isPresent, leftoverExtraServings, recipeById, servingsFor, slotVariants,
   variantServings,
   type FixedMeal, type InventoryItem, type Locale, type MealType,
   type Person, type PlanSlot, type ShoppingItem,
@@ -272,9 +272,12 @@ function collectDishNeeds(
           noIngredients: Boolean(recipe.customMeta?.noIngredients),
           ingredients: [],
         },
-        // Leftovers were cooked (and shopped) with the source dish.
+        // Leftovers were cooked (and shopped) with the source dish:
+        // the source carries the extra servings for tomorrow (CR38).
         needs: variant.leftover ? [] : recipe.ingredients.map((i) => ({
-          ingredientId: i.id, qty: i.qty * servings,
+          ingredientId: i.id,
+          qty: i.qty * (servings + leftoverExtraServings(
+            slots, persons, slot.day, slot.meal, recipe.id)),
         })),
         textual: variant.leftover ? [] : [...(recipe.unmappedIngredients ?? [])],
       });

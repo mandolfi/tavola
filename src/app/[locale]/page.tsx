@@ -3,6 +3,7 @@ import Image from "next/image";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import Header from "@/components/Header";
+import TavolaLogo from "@/components/TavolaLogo";
 import DemoPlanner from "@/components/DemoPlanner";
 import type { Locale } from "@/lib/core";
 import { IMAGES } from "@/lib/images";
@@ -135,7 +136,10 @@ export default async function Landing({ params }: { params: Promise<{ locale: st
       </main>
       <footer className="border-t border-sand bg-cream">
         <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-4 py-8 text-sm text-ink/65">
-          <span className="font-display text-lg font-bold text-deepgreen">Tavola</span>
+          <span className="flex items-center gap-2">
+            <TavolaLogo className="h-7 w-7 shrink-0" />
+            <span className="font-display text-lg font-bold text-deepgreen">Tavola</span>
+          </span>
           <span className="max-w-xl">{t(locale, "footer.note")}</span>
           <span className="flex gap-4 font-semibold text-deepgreen">
             <Link href={`/${locale}/privacy`}>{t(locale, "footer.privacy")}</Link>

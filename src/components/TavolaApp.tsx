@@ -7,7 +7,7 @@ import {
   ALL_RECIPES as LOCAL_RECIPES, applyInventoryEdit, buildShoppingList,
   inventoryCoverage, inventoryDisplayOrder, inventoryTag, stapleNeeds,
   expandPresence, generatePlan, normalizePerson, objectiveAvailable,
-  planNeedsRepair, planNeedsVariantMigration,
+  planNeedsRepair, planNeedsVariantMigration, repairLeftovers,
   planTotals, presencePattern, presentPersons, servingsFor, sharedBaseIngredients,
   recipeById, setCustomRecipes, setExtraRecipes, slotVariants, variantServings,
   type BreakfastPreset, type Diet, type FixedItem, type FixedMeal,
@@ -25,6 +25,7 @@ import {
 import { t, type DictKey } from "@/lib/i18n";
 import { authClient } from "@/lib/auth/client";
 import LanguageSwitcher, { rememberLocale } from "./LanguageSwitcher";
+import TavolaLogo from "./TavolaLogo";
 import { SHOP_URLS } from "@/lib/retailers";
 import { translateUnmappedIngredient } from "@/lib/themealdb";
 import { customRecipesToRecipes } from "@/lib/custom-recipes";
@@ -188,7 +189,7 @@ export default function TavolaApp({ locale, authConfigured }: { locale: Locale; 
   useEffect(() => {
     if (state && state.onboarded
       && (!state.slots.length || planNeedsVariantMigration(state.slots, state.persons)
-        || planNeedsRepair(state.slots, state.fixedMeals))) {
+        || planNeedsRepair(state.slots, state.fixedMeals, state.persons))) {
       update((s) => ({ ...s, slots: generatePlan({
         persons: s.persons, inventory: s.inventory, settings: s.settings,
         existing: s.slots, fixedMeals: s.fixedMeals,
@@ -223,7 +224,10 @@ export default function TavolaApp({ locale, authConfigured }: { locale: Locale; 
       if (s.fixedMeals.some((f) => f.day === target.day && f.meal === target.meal)) return s;
       return {
         ...s, accepted: false,
-        slots: s.slots.map((x) => (x.day === target.day && x.meal === target.meal ? { ...x, ...patch } : x)),
+        // CR38: any slot edit (swap/skip) repairs dependent leftovers.
+        slots: repairLeftovers(
+          s.slots.map((x) => (x.day === target.day && x.meal === target.meal ? { ...x, ...patch } : x)),
+          s.persons).slots,
       };
     });
 
@@ -242,7 +246,10 @@ export default function TavolaApp({ locale, authConfigured }: { locale: Locale; 
     <div className="mx-auto max-w-6xl px-4 pb-10">
       <header className="sticky top-0 z-40 -mx-4 bg-cream/95 px-4 pb-2 pt-3 backdrop-blur">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <Link href={`/${locale}`} className="font-display text-2xl font-bold text-deepgreen">Tavola</Link>
+          <Link href={`/${locale}`} className="flex items-center gap-2" aria-label="Tavola">
+            <TavolaLogo className="h-9 w-9 shrink-0" />
+            <span className="font-display text-2xl font-bold text-deepgreen">Tavola</span>
+          </Link>
           <span className="text-sm font-semibold text-ink/60">{state.householdName}</span>
         </div>
         <nav className="mt-2 flex gap-1.5 overflow-x-auto pb-1" aria-label="App">

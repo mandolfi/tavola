@@ -19,7 +19,7 @@
 // is off while dragging, and cells have no transitions.
 import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  allRecipes, assignManualDish, manualDishWarnings, moveVariantSwap,
+  allRecipes, assignManualDish, leftoverExtraServings, manualDishWarnings, moveVariantSwap,
   presentPersons, recipeById, recipeInSourceMode, slotVariants, unpinVariant,
   type FixedMeal, type Locale, type MealType, type Person, type PlanSlot,
 } from "@/lib/core";
@@ -283,7 +283,7 @@ export default function WeekGrid({ locale, state, slots, update, onSelect }: {
                   <div key={day} className="snap-start scroll-ml-14">
                     <WeekCell
                       locale={locale} day={day} meal={meal}
-                      slot={slot}
+                      slot={slot} slots={slots}
                       fixed={state.fixedMeals.find((f) => f.id === slot?.fixedMealId)}
                       persons={state.persons}
                       isTarget={Boolean(pending && pending.meal === meal && pending.day !== day)}
@@ -359,12 +359,13 @@ export default function WeekGrid({ locale, state, slots, update, onSelect }: {
 /* One meal cell, memoised: during a drag only the previous and next
  * target cells re-render; every other cell's props are unchanged. */
 const WeekCell = memo(function WeekCell({
-  locale, day, meal, slot, fixed, persons, isTarget, highlight, sourceKey,
+  locale, day, meal, slot, slots, fixed, persons, isTarget, highlight, sourceKey,
   onSelect, onDragStartCard, onDragEndCard, onDragEnterCell,
   onDragLeaveCell, onDropCell, onCellClick, onMoveTap, onUnpin, onPin,
 }: {
   locale: Locale; day: number; meal: MealType;
-  slot: PlanSlot | undefined; fixed: FixedMeal | undefined;
+  slot: PlanSlot | undefined; slots: PlanSlot[];
+  fixed: FixedMeal | undefined;
   persons: Person[]; isTarget: boolean;
   highlight: "valid" | "invalid" | null; sourceKey: string | null;
   onSelect: (slot: PlanSlot) => void;
@@ -495,6 +496,11 @@ const WeekCell = memo(function WeekCell({
                               meal: t(locale, `meal.${variant.leftoverFrom.meal}` as DictKey),
                             })
                           : t(locale, "meal.leftover")}
+                      </span>
+                    )}
+                    {!variant.leftover && leftoverExtraServings(slots, persons, day, meal, variant.recipeId) > 0 && (
+                      <span className="rounded-full bg-olive/20 px-1.5 py-0.5 text-deepgreen">
+                        ♻️ {t(locale, "meal.cookExtra", { n: leftoverExtraServings(slots, persons, day, meal, variant.recipeId) })}
                       </span>
                     )}
                     {variant.manual && (

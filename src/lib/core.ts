@@ -1063,6 +1063,10 @@ export function generatePlan(input: GenerateInput): PlanSlot[] {
             const options = leftoverSource.variants
               .filter((v) => !v.leftover)
               .map((v) => ({ v, r: allRecipes().find((x) => x.id === v.recipeId) }))
+              // CR38: leftovers only for a group overlapping the source
+              // eaters — never a dish cooked for somebody else entirely.
+              .filter(({ v }) => v.personIds.some((id) =>
+                group.persons.some((p) => p.id === id)))
               .filter(({ r }) => r?.leftover && recipeInSourceMode(r, sourceMode)
                 && recipeAllowed(r, group.persons)
                 && (!kidGroup || r.kidFriendly)
@@ -1336,7 +1340,10 @@ export function generatePlan(input: GenerateInput): PlanSlot[] {
         // Same dish chosen for two groups = one preparation: merge them.
         const merged: MealVariant[] = [];
         for (const v of variants) {
-          const twin = merged.find((m) => m.recipeId === v.recipeId && Boolean(m.leftover) === Boolean(v.leftover));
+          const twin = merged.find((m) => m.recipeId === v.recipeId
+            && Boolean(m.leftover) === Boolean(v.leftover)
+            && m.leftoverFrom?.day === v.leftoverFrom?.day
+            && m.leftoverFrom?.meal === v.leftoverFrom?.meal);
           if (twin) twin.personIds = [...twin.personIds, ...v.personIds];
           else merged.push({ ...v, personIds: [...v.personIds] });
         }
@@ -1370,7 +1377,7 @@ export function generatePlan(input: GenerateInput): PlanSlot[] {
 
     if (!best || totalScore > best.score) best = { slots, score: totalScore };
   }
-  return best!.slots;
+  return repairLeftovers(best!.slots, persons).slots;
 }
 
 export interface ShoppingItem {
@@ -1660,6 +1667,105 @@ export function alternativesFor(
     .map(({ recipe }) => ({ recipe }));
 }
 
+/* ---------------- CR38: leftover invariant ---------------- */
+/** A leftover variant is valid only when the SAME recipe was cooked
+ *  (not itself leftovers) the previous day at lunch or dinner for an
+ *  overlapping group of eaters. Anything else is an orphan — the
+ *  "Squagliettoso leftovers of a dish never cooked" bug. */
+export function leftoverSourceFor(
+  slots: PlanSlot[], persons: Person[], slot: PlanSlot, variant: MealVariant,
+): { day: number; meal: MealType } | null {
+  if (slot.day <= 0) return null;
+  for (const meal of ["dinner", "lunch"] as MealType[]) {
+    const source = slots.find((x) => x.day === slot.day - 1 && x.meal === meal);
+    if (!source || source.skipped || source.fixedMealId || source.fixedBreakfast) continue;
+    const hit = slotVariants(source, persons).some((v) =>
+      !v.leftover && v.recipeId === variant.recipeId
+      && v.personIds.some((id) => variant.personIds.includes(id)));
+    if (hit) return { day: slot.day - 1, meal };
+  }
+  return null;
+}
+
+export function isValidLeftover(
+  slots: PlanSlot[], persons: Person[], slot: PlanSlot, variant: MealVariant,
+): boolean {
+  if (!variant.leftover) return true;
+  const source = leftoverSourceFor(slots, persons, slot, variant);
+  return Boolean(source && variant.leftoverFrom
+    && variant.leftoverFrom.day === source.day
+    && variant.leftoverFrom.meal === source.meal);
+}
+
+/** Repair every orphan leftover: relink when an identical dish was
+ *  cooked the day before, otherwise convert it into a freshly cooked
+ *  dish (same recipe, shopping quantities already counted it). */
+export function repairLeftovers(
+  slots: PlanSlot[], persons: Person[],
+): { slots: PlanSlot[]; changed: boolean } {
+  let changed = false;
+  const out = slots.map((slot) => {
+    const variants = slotVariants(slot, persons);
+    if (!variants.some((v) => v.leftover)) return slot;
+    const next = variants.map((v) => {
+      if (!v.leftover) return v;
+      const source = leftoverSourceFor(slots, persons, slot, v);
+      if (source && v.leftoverFrom?.day === source.day
+        && v.leftoverFrom?.meal === source.meal) return v;
+      changed = true;
+      return source
+        ? { ...v, leftoverFrom: source }
+        : { ...v, leftover: undefined, leftoverFrom: undefined };
+    });
+    return {
+      ...slot, variants: next,
+      recipeId: next[0]?.recipeId ?? slot.recipeId,
+      leftover: next.some((v) => v.leftover),
+    };
+  });
+  return { slots: out, changed };
+}
+
+/** Extra servings to cook at a source slot so tomorrow's valid
+ *  leftovers exist — declared in the UI, counted in shopping. */
+export function leftoverExtraServings(
+  slots: PlanSlot[], persons: Person[],
+  day: number, meal: MealType, recipeId: string,
+): number {
+  let extra = 0;
+  for (const slot of slots) {
+    if (slot.day !== day + 1) continue;
+    for (const v of slotVariants(slot, persons)) {
+      if (v.leftover && v.recipeId === recipeId
+        && v.leftoverFrom?.day === day && v.leftoverFrom?.meal === meal
+        && isValidLeftover(slots, persons, slot, v)) {
+        extra += variantServings(slot, v, persons);
+      }
+    }
+  }
+  return Math.round(extra * 100) / 100;
+}
+
+/** Swap one variant's recipe, then repair dependent leftovers. */
+export function swapVariantRecipe(
+  slots: PlanSlot[], persons: Person[],
+  day: number, meal: MealType, personIds: string[], recipeId: string,
+): PlanSlot[] {
+  const key = [...personIds].sort().join("-");
+  const next = slots.map((slot) => {
+    if (slot.day !== day || slot.meal !== meal) return slot;
+    const variants = slotVariants(slot, persons).map((v) =>
+      [...v.personIds].sort().join("-") === key
+        ? { ...v, recipeId, leftover: undefined, leftoverFrom: undefined }
+        : v);
+    return {
+      ...slot, variants, recipeId: variants[0]?.recipeId ?? null,
+      skipped: false, leftover: variants.some((v) => v.leftover),
+    };
+  });
+  return repairLeftovers(next, persons).slots;
+}
+
 /** CR18/CR19 repair of a saved plan: fixed meals always win over any
  *  optimizer/leftover/swap result; same-day leftovers are invalid.
  *  Returns repaired slots plus whether anything changed (UI regenerates
@@ -1698,8 +1804,11 @@ export function enforceFixedMeals(
   return { slots: out, changed };
 }
 
-export function planNeedsRepair(slots: PlanSlot[], fixedMeals: FixedMeal[]): boolean {
+export function planNeedsRepair(
+  slots: PlanSlot[], fixedMeals: FixedMeal[], persons: Person[] = [],
+): boolean {
   if (enforceFixedMeals(slots, fixedMeals).changed) return true;
+  if (persons.length && repairLeftovers(slots, persons).changed) return true;
   return slots.some((slot) =>
     (slot.variants ?? []).some((v) =>
       v.leftover && v.leftoverFrom && v.leftoverFrom.day >= slot.day));
@@ -1766,11 +1875,13 @@ export function moveVariantSwap(
       [...v.personIds].sort().join("-") === key ? { ...v, recipeId } : v);
     return { ...slot, variants, recipeId: variants[0]?.recipeId ?? null, skipped: false };
   };
+  // CR38: moving a source dish disconnects its next-day leftovers
+  // (converted to a cooked dish) instead of orphaning them.
   return {
-    slots: slots.map((slot) =>
+    slots: repairLeftovers(slots.map((slot) =>
       slot.day === from.day && slot.meal === from.meal ? swapIn(slot, toVariant.recipeId)
       : slot.day === toDay && slot.meal === from.meal ? swapIn(slot, fromVariant.recipeId)
-      : slot),
+      : slot), persons).slots,
   };
 }
 
@@ -1796,9 +1907,9 @@ export function assignManualDish(
     servingsOverride: existing?.servingsOverride ?? null,
     leftover: variants.some((v) => v.leftover),
   };
-  return existing
+  return repairLeftovers(existing
     ? slots.map((x) => (x.day === day && x.meal === meal ? slot : x))
-    : [...slots, slot];
+    : [...slots, slot], persons).slots;
 }
 
 export function unpinVariant(

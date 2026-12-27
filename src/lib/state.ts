@@ -1,4 +1,4 @@
-import { enforceFixedMeals, normalizePerson, objectiveAvailable, type FixedMeal, type InventoryItem, type Person, type PlanSettings, type PlanSlot } from "./core";
+import { enforceFixedMeals, normalizePerson, repairLeftovers, objectiveAvailable, type FixedMeal, type InventoryItem, type Person, type PlanSettings, type PlanSlot } from "./core";
 import type { Recipe } from "./recipes";
 import {
   emptyCustomRecipe, normalizeCustomRecipes, type CustomRecipe,
@@ -151,7 +151,8 @@ export function normalizeState(raw: unknown): HouseholdState {
     inventory: Array.isArray(r.inventory) ? r.inventory : base.inventory,
     settings,
     // CR18: a saved plan that violates a fixed meal is repaired on load.
-    slots: enforceFixedMeals(rawSlots, fixedMeals).slots,
+    // CR38: orphan leftovers in saved plans are repaired on load.
+    slots: repairLeftovers(enforceFixedMeals(rawSlots, fixedMeals).slots, persons).slots,
     customItems: Array.isArray(r.customItems) ? r.customItems : [],
     checked: Array.isArray(r.checked) ? r.checked : [],
     packOverrides: r.packOverrides ?? {},
