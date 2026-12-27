@@ -1,5 +1,8 @@
 import { enforceFixedMeals, normalizePerson, objectiveAvailable, type FixedMeal, type InventoryItem, type Person, type PlanSettings, type PlanSlot } from "./core";
 import type { Recipe } from "./recipes";
+import {
+  emptyCustomRecipe, normalizeCustomRecipes, type CustomRecipe,
+} from "./custom-recipes";
 
 export interface HouseholdState {
   householdName: string;
@@ -17,6 +20,8 @@ export interface HouseholdState {
   fixedMeals: FixedMeal[];
   /** Cached TheMealDB recipes used by the plan (survives API outages). */
   externalRecipes?: Recipe[];
+  /** CR26: the household's own recipe book (import/manual), private. */
+  customRecipes: CustomRecipe[];
 }
 
 function isoPlus(days: number): string {
@@ -58,7 +63,7 @@ export function demoState(): HouseholdState {
     role: "owner",
     persons: persons.map(normalizePerson),
     inventory,
-    settings: { objective: "zeroWaste", budget: null, maxWeekdayMinutes: 40, vegetarianDays: 1, includeSnack: false, seed: 7 },
+    settings: { objective: "zeroWaste", recipeSource: "both", budget: null, maxWeekdayMinutes: 40, vegetarianDays: 1, includeSnack: false, seed: 7 },
     slots: [],
     accepted: false,
     customItems: [],
@@ -66,6 +71,21 @@ export function demoState(): HouseholdState {
     packOverrides: {},
     onboarded: true,
     fixedMeals: [{ id: "fm-demo-sat", day: 5, meal: "dinner", preset: "frozenPizza" }],
+    // Generic demo book entries (invented, no real household data).
+    customRecipes: [
+      { ...emptyCustomRecipe("demo-custom-1"), source: "manual" as const,
+        name: "Demo tomato pasta", carbs: true, vegetable: true,
+        temperature: "WARM" as const, kids: "Both",
+        ingredientsText: "Spaghetti 320 g, Pomodori 400 g, Aglio 1 spicchio, Olio 2 cucchiai",
+        servings: 4, quick: true, prepTime: 20, calories: 520 },
+      { ...emptyCustomRecipe("demo-custom-2"), source: "manual" as const,
+        name: "Demo chicken tray", meat: true, vegetable: true,
+        temperature: "WARM" as const, frequencyNum: 1, frequencyTime: "m" as const,
+        ingredientsText: "Pollo 600 g, Patate 800 g, Carote 300 g",
+        servings: 4, prepTime: 45 },
+      { ...emptyCustomRecipe("demo-custom-3"), source: "manual" as const,
+        name: "Demo mystery bake", other: true, ingredientsText: "" },
+    ],
   };
 }
 
@@ -78,7 +98,7 @@ export function emptyState(): HouseholdState {
       { id: "p1", name: "", age: 35, likes: [], dislikes: [], diets: [], allergies: [], presence: structuredClone(allHome) },
     )],
     inventory: [],
-    settings: { objective: "balanced", budget: null, maxWeekdayMinutes: 40, vegetarianDays: 1, includeSnack: false, seed: 1 },
+    settings: { objective: "balanced", recipeSource: "both", budget: null, maxWeekdayMinutes: 40, vegetarianDays: 1, includeSnack: false, seed: 1 },
     slots: [],
     accepted: false,
     customItems: [],
@@ -86,6 +106,7 @@ export function emptyState(): HouseholdState {
     packOverrides: {},
     onboarded: false,
     fixedMeals: [],
+    customRecipes: [],
   };
 }
 
@@ -110,7 +131,13 @@ export function normalizeState(raw: unknown): HouseholdState {
   const rawSlots = Array.isArray(r.slots) ? r.slots : [];
   const settings = { ...base.settings, ...(r.settings ?? {}) };
   // CR24: objectives without sourced data fall back honestly.
-  if (!objectiveAvailable(settings.objective)) settings.objective = "balanced";
+  if (!objectiveAvailable(settings.objective, {
+    quick: (r.customRecipes ?? []).some((x) => x.prepTime != null),
+    lowCal: (r.customRecipes ?? []).some((x) => x.calories != null),
+  })) settings.objective = "balanced";
+  if (!["mine", "database", "both"].includes(settings.recipeSource ?? "")) {
+    settings.recipeSource = "both";
+  }
   settings.budget = null;
   return {
     ...base,
@@ -125,5 +152,6 @@ export function normalizeState(raw: unknown): HouseholdState {
     packOverrides: r.packOverrides ?? {},
     fixedMeals,
     externalRecipes: Array.isArray(r.externalRecipes) ? r.externalRecipes : [],
+    customRecipes: normalizeCustomRecipes(r.customRecipes),
   };
 }

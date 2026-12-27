@@ -37,15 +37,30 @@ export interface Recipe {
   steps: Record<Locale, string[]>;
   leftover: boolean;
   kidFriendly: boolean;
-  /** External source (TheMealDB): photo, original link, unmapped items. */
-  source?: "themealdb";
+  /** External source (TheMealDB) or the household's own book (CR26). */
+  source?: "themealdb" | "custom";
+  /** CR26 household-book metadata: frequency cap, hard incompatibilities. */
+  customMeta?: {
+    frequencyNum: number;
+    frequencyTime: "w" | "m" | "y";
+    incompatibleMembers: string[];
+    kids: string;
+    temperature: "WARM" | "COLD" | "BOTH" | "";
+    quick: boolean;
+    noIngredients: boolean;
+    servings: number | null;
+    vegetarianTag: boolean;
+    glutenFreeTag: boolean;
+    lactoseFreeTag: boolean;
+  };
   photoUrl?: string;
   sourceUrl?: string;
   unmappedIngredients?: string[];
   /** Tags from unmapped ingredient names (diet safety), e.g. meat/gluten. */
   extraTags?: string[];
   /** How per-serving quantities were derived; UI must declare assumptions. */
-  quantityBasis?: "local-assumption" | "themealdb-4-servings-assumption";
+  quantityBasis?: "local-assumption" | "themealdb-4-servings-assumption"
+    | "custom-servings" | "custom-assumed-4";
   /** Sandwich/burger-style dish: lunch material, penalised at dinner. */
   fastFood?: boolean;
 }

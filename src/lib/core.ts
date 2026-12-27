@@ -30,8 +30,13 @@ export function setExtraRecipes(recipes: Recipe[]) {
       }];
     });
 }
+// CR26: the household's own recipe book — primary pool when present.
+let customRecipes: Recipe[] = [];
+export function setCustomRecipes(recipes: Recipe[]) {
+  customRecipes = recipes;
+}
 export function allRecipes(): Recipe[] {
-  return extraRecipes.length ? [...RECIPES, ...extraRecipes] : RECIPES;
+  return [...customRecipes, ...RECIPES, ...extraRecipes];
 }
 export function recipeById(id: string | null | undefined): Recipe | undefined {
   return id ? allRecipes().find((r) => r.id === id) : undefined;
@@ -166,6 +171,8 @@ export interface MealVariant {
   personIds: string[];
   recipeId: string;
   leftover?: boolean;
+  /** CR29: dish imposed by the user — optimizer fills around it. */
+  manual?: boolean;
   /** Where the leftovers were cooked (CR15), for "avanzi di …" labels. */
   leftoverFrom?: { day: number; meal: MealType };
 }
@@ -185,8 +192,11 @@ export interface PlanSlot {
   fixedBreakfast?: boolean; // habitual breakfasts, shown per person
 }
 
+export type RecipeSourceMode = "mine" | "database" | "both";
 export interface PlanSettings {
   objective: Objective;
+  /** CR27: which recipe pool the optimizer may use. */
+  recipeSource?: RecipeSourceMode;
   /** CR25 weather (MET Norway): configurable location, Munich default. */
   lat?: number;
   lon?: number;
@@ -472,10 +482,32 @@ export function recipeAllowed(recipe: Recipe, persons: Person[]): boolean {
   const tags = recipeIngredientTags(recipe);
   const allergens = recipeAllergens(recipe);
   const diets = new Set(persons.flatMap((p) => p.diets));
+  const meta = recipe.customMeta;
   if (diets.has("vegan") && !isVegan(recipe)) return false;
-  if (diets.has("vegetarian") && !isVegetarian(recipe)) return false;
-  if (diets.has("glutenFree") && (tags.has("gluten") || allergens.has("gluten"))) return false;
-  if (diets.has("lactoseFree") && tags.has("dairy")) return false;
+  if (diets.has("vegetarian") && !isVegetarian(recipe) && !meta?.vegetarianTag) return false;
+  if (diets.has("glutenFree") && !meta?.glutenFreeTag
+    && (tags.has("gluten") || allergens.has("gluten"))) return false;
+  if (diets.has("lactoseFree") && !meta?.lactoseFreeTag && tags.has("dairy")) return false;
+  // CR26 hard constraints from the household book: incompatible members
+  // never get the dish; a kids dish marked for one child is only theirs.
+  if (meta) {
+    const nameOf = (p: Person) => p.name.replace(/\s*\(demo\)/i, "").trim().toLowerCase();
+    const firstOf = (p: Person) => nameOf(p).split(" ")[0];
+    for (const p of persons) {
+      if (meta.incompatibleMembers.some((n) =>
+        n.trim().toLowerCase() === nameOf(p) || n.trim().toLowerCase() === firstOf(p))) {
+        return false;
+      }
+    }
+    const kidsMark = meta.kids.trim().toLowerCase();
+    if (kidsMark && kidsMark !== "both") {
+      const kidPersons = persons.filter((p) => p.diets.includes("kid"));
+      if (kidPersons.length
+        && !kidPersons.every((p) => firstOf(p) === kidsMark || nameOf(p) === kidsMark)) {
+        return false;
+      }
+    }
+  }
   if (diets.has("halal") && (tags.has("pork") || tags.has("alcohol"))) return false;
   if (diets.has("kosher")) {
     if (tags.has("pork") || tags.has("shellfish")) return false;
@@ -538,9 +570,15 @@ const ADULT_FAMILY_DISHES = new Set([
 ]);
 
 export const UNAVAILABLE_OBJECTIVES: Objective[] = ["lowCost", "lowCal", "quick"];
-/** CR24: no sourced prices/kcal/times/protein in the current catalogue,
- *  so those objectives cannot honestly optimize anything yet. */
-export function objectiveAvailable(objective: Objective): boolean {
+/** CR24/CR26: no sourced prices in the catalogue (lowCost stays off);
+ *  quick/lowCal only optimize when the household book declares
+ *  prep_time/calories — and then only on those recipes, declared in UI. */
+export function objectiveAvailable(
+  objective: Objective,
+  sourced?: { quick?: boolean; lowCal?: boolean },
+): boolean {
+  if (objective === "quick") return Boolean(sourced?.quick);
+  if (objective === "lowCal") return Boolean(sourced?.lowCal);
   return !UNAVAILABLE_OBJECTIVES.includes(objective);
 }
 interface Weights { reuse: number; expiry: number; variety: number }
@@ -564,6 +602,14 @@ export interface GenerateInput {
   /** CR25 weather: max temp °C per plan day (0 Mon..6 Sun) from MET
    *  Norway; null/absent = no weather influence, never invented. */
   weatherByDay?: (number | null)[];
+  /** CR27 recipe pool; defaults to settings.recipeSource ?? "both". */
+  recipeSource?: RecipeSourceMode;
+}
+
+export function recipeInSourceMode(recipe: Recipe, mode: RecipeSourceMode): boolean {
+  if (mode === "mine") return recipe.source === "custom";
+  if (mode === "database") return recipe.source !== "custom";
+  return true;
 }
 
 function daysUntil(dateIso: string, today: Date): number {
@@ -661,7 +707,9 @@ function urgencyWeight(lot: StockLot): number {
 
 const PASTA_IDS = new Set(["spaghetti", "penne"]);
 export function isPastaRecipe(recipe: Recipe): boolean {
-  return recipe.ingredients.some((i) => PASTA_IDS.has(i.id) && i.qty >= 50);
+  if (recipe.ingredients.some((i) => PASTA_IDS.has(i.id) && i.qty >= 50)) return true;
+  return recipe.source === "custom"
+    && /pasta|spaghetti|penne|tagliatelle|fusilli|rigatoni|maccheroni/i.test(recipe.names.en);
 }
 const NO_COOK_RE = /salad|wrap|sandwich|toast|roll|insalata|panino/i;
 export function isNoCookRecipe(recipe: Recipe): boolean {
@@ -775,6 +823,7 @@ export function generatePlan(input: GenerateInput): PlanSlot[] {
     expiring.set(lot.ingredientId, Math.max(expiring.get(lot.ingredientId) ?? 0, urgency));
   }
   const avoid = new Set(input.avoidRecipeIds ?? []);
+  const sourceMode: RecipeSourceMode = input.recipeSource ?? settings.recipeSource ?? "both";
 
   const meals: MealType[] = settings.includeSnack
     ? ["breakfast", "lunch", "snack", "dinner"]
@@ -956,10 +1005,39 @@ export function generatePlan(input: GenerateInput): PlanSlot[] {
           continue;
         }
 
+        // CR29: manually pinned dishes survive regeneration; the rest
+        // of the meal/week is planned around them (stock, leftovers,
+        // frequencies all count the pin).
+        const existingSlot = (input.existing ?? [])
+          .find((x) => x.day === day && x.meal === meal);
+        const pinned = existingSlot
+          ? slotVariants(existingSlot, persons).filter((v) => v.manual && !v.leftover)
+          : [];
+        const pinnedPersonIds = new Set(pinned.flatMap((v) => v.personIds));
         // CR11: one dish per diet-profile group present at this meal.
-        const groups = groupPersons(presentPersons(persons, day, meal));
+        const groups = groupPersons(presentPersons(persons, day, meal)
+          .filter((p) => !pinnedPersonIds.has(p.id)));
         const variants: MealVariant[] = [];
         const chosenRecipes: Recipe[] = [];
+        for (const pin of pinned) {
+          const r = allRecipes().find((x) => x.id === pin.recipeId);
+          if (!r) continue;
+          const eaters = persons.filter((p) => pin.personIds.includes(p.id)
+            && isPresent(p, day, meal));
+          if (!eaters.length) continue;
+          const variant = { ...pin, personIds: eaters.map((p) => p.id) };
+          variants.push(variant);
+          chosenRecipes.push(r);
+          const gk = groupPersons(eaters)[0]?.key ?? "standard";
+          noteUse(gk, r);
+          deductRecipe(r, eaters.reduce((a, p) => a + adultEquivalent(p.age), 0), day);
+          if (meal === "dinner") {
+            groupPrevDinner.set(gk, { protein: r.mainProtein, cuisine: r.cuisine });
+            if (hasMeat(r)) {
+              groupMeatDinners.set(gk, (groupMeatDinners.get(gk) ?? 0) + 1);
+            }
+          }
+        }
 
         for (const group of groups) {
           const gk = group.key;
@@ -985,7 +1063,8 @@ export function generatePlan(input: GenerateInput): PlanSlot[] {
             const options = leftoverSource.variants
               .filter((v) => !v.leftover)
               .map((v) => ({ v, r: allRecipes().find((x) => x.id === v.recipeId) }))
-              .filter(({ r }) => r?.leftover && recipeAllowed(r, group.persons)
+              .filter(({ r }) => r?.leftover && recipeInSourceMode(r, sourceMode)
+                && recipeAllowed(r, group.persons)
                 && (!kidGroup || r.kidFriendly)
                 && !variants.some((x) => x.recipeId === r.id && x.leftover))
               .sort((a, b) => {
@@ -1033,7 +1112,12 @@ export function generatePlan(input: GenerateInput): PlanSlot[] {
           let candidates = candidateCache.get(candKey);
           if (!candidates) {
             candidates = allRecipes().filter(
-              (r) => r.mealTypes.includes(meal) && recipeAllowed(r, group.persons),
+              (r) => r.mealTypes.includes(meal) && recipeInSourceMode(r, sourceMode)
+                && recipeAllowed(r, group.persons)
+                // CR26: monthly/yearly book dishes cooked last plan are
+                // hard-excluded, not just penalised.
+                && !(avoid.has(r.id) && r.customMeta
+                  && r.customMeta.frequencyTime !== "w"),
             );
             // Dieta bambino applies to the kids' variant only, not the meal.
             // Strict (CR13): kids only ever get audited kid-friendly dishes,
@@ -1060,8 +1144,29 @@ export function generatePlan(input: GenerateInput): PlanSlot[] {
             // CR25: inventory coverage is the primary criterion; local
             // and TheMealDB recipes compete on what is at home.
             let score = inventoryScore(r, groupServings(group), day)
+              * (settings.objective === "zeroWaste" ? 1.7 : 1)
               + rand() * 2.4 + affinityFor(gk, r.id);
             if (avoid.has(r.id)) score -= 20; // cooked last week
+            // CR26: the household book is the primary pool.
+            if (r.source === "custom") {
+              score += 18;
+              const meta = r.customMeta!;
+              // Frequency cap from the book (batch+leftover counting is
+              // approximated by dish slots; m/y dishes in last week's
+              // plan are not proposed again — history is one plan deep).
+              if (meta.frequencyTime === "w"
+                && (groupDishSlots.get(gk)?.get(r.id) ?? 0) >= meta.frequencyNum) score -= 80;
+              if (meta.frequencyTime !== "w" && avoid.has(r.id)) score -= 90;
+              if (meta.noIngredients) score -= 3; // plannable, declared
+              if (meta.quick && meal === "lunch") score += 4;
+              // Sourced time/kcal from the book only (CR24/CR26).
+              if (settings.objective === "quick" && r.minutes != null) {
+                score += Math.max(0, 12 - r.minutes / 5);
+              }
+              if (settings.objective === "lowCal" && r.kcal != null) {
+                score += Math.max(0, 12 - r.kcal / 60);
+              }
+            }
             // CR25 lunch = leftovers or no-cook; fresh-cooked lunch is
             // the exception, not the default.
             if (meal === "lunch" && !isNoCookRecipe(r)) score -= 18;
@@ -1074,17 +1179,22 @@ export function generatePlan(input: GenerateInput): PlanSlot[] {
             if ((groupDishSlots.get(gk)?.get(r.id) ?? 0) >= 2) score -= 60;
             // Fresh meat/fish bought at the weekend: cooked by Tuesday,
             // never Wed-Fri (freezer stock is exempt, it is not fresh).
-            if (day >= 2 && day <= 4 && r.ingredients.some((i) =>
+            if (day >= 2 && day <= 4 && (r.ingredients.some((i) =>
               FRESH_PROTEIN_IDS.has(i.id)
               && !(lotsByIngredient.get(i.id) ?? []).some(
-                (l) => l.remaining > 0 && (l.location === "freezer" || l.days >= day - 1)))) score -= 35;
+                (l) => l.remaining > 0 && (l.location === "freezer" || l.days >= day - 1)))
+              || (r.source === "custom" && (r.mainProtein === "meat" || r.mainProtein === "fish")
+                && !r.ingredients.length))) score -= 35;
             // Weather (MET Norway, when available): hot -> cold dishes,
             // cold -> hot dishes. No data, no influence.
             const temp = input.weatherByDay?.[day];
             if (temp != null && (meal === "lunch" || meal === "dinner")) {
               const label = r.id + " " + r.names.en;
-              if (temp >= 26) score += COLD_DISH_RE.test(label) ? 6 : HOT_DISH_RE.test(label) ? -6 : 0;
-              else if (temp <= 8) score += HOT_DISH_RE.test(label) ? 6 : COLD_DISH_RE.test(label) ? -4 : 0;
+              const declared = r.customMeta?.temperature;
+              if (temp >= 26) score += declared === "COLD" ? 8 : declared === "WARM" ? -8
+                : COLD_DISH_RE.test(label) ? 6 : HOT_DISH_RE.test(label) ? -6 : 0;
+              else if (temp <= 8) score += declared === "WARM" ? 8 : declared === "COLD" ? -6
+                : HOT_DISH_RE.test(label) ? 6 : COLD_DISH_RE.test(label) ? -4 : 0;
             }
             // CR15 cook-less, worst case first: this dish was already
             // cooked this week for someone/some meal. Cooking it again
@@ -1252,7 +1362,9 @@ export function generatePlan(input: GenerateInput): PlanSlot[] {
     // CR25: an urgent lot left untouched all week is a failed plan.
     for (const lot of lots) {
       if (lot.days <= 7 && !STAPLE_IDS.has(lot.ingredientId)
-        && lot.remaining >= lot.qty - 1e-9) totalScore -= 12;
+        && lot.remaining >= lot.qty - 1e-9) {
+        totalScore -= settings.objective === "zeroWaste" ? 30 : 12;
+      }
     }
     // CR24: budget cannot pressure the plan without real retailer prices.
 
@@ -1515,6 +1627,7 @@ export function alternativesFor(
   limit = 4,
   personIds?: string[],
   inventory: InventoryItem[] = [],
+  sourceMode: RecipeSourceMode = settings.recipeSource ?? "both",
 ): { recipe: Recipe }[] {
   void settings; // no sourced cost/kcal/time to rank swaps by (CR24)
   const group = personIds?.length
@@ -1527,6 +1640,7 @@ export function alternativesFor(
   const kidGroup = group.some((p) => p.diets.includes("kid"));
   return allRecipes().filter(
     (r) => r.mealTypes.includes(slot.meal) && r.id !== currentId
+      && recipeInSourceMode(r, sourceMode)
       && recipeAllowed(r, group)
       && (!kidGroup || r.kidFriendly),
   )
@@ -1539,7 +1653,7 @@ export function alternativesFor(
         (group.some((p) => p.diets.includes("lowMeat")) && hasMeat(recipe) ? -2.5 : 0) +
         (recipe.fastFood ? (slot.meal === "dinner" ? -8 : -2) : 0) +
         (group.length && group.every((p) => p.diets.length === 0) && hasMeat(recipe) ? 0.7 : 0) +
-        (recipe.source === "themealdb" ? 0.5 : 0),
+        (recipe.source === "custom" ? 6 : recipe.source === "themealdb" ? 0.5 : 0),
     }))
     .sort((a, b) => b.score - a.score)
     .slice(0, limit)
@@ -1608,4 +1722,115 @@ export function recipeIdForInventoryName(name: string): string | null {
     if (Object.values(def.names).some((n) => normName(n) === q)) return def.id;
   }
   return null;
+}
+
+/* ---------------- CR28: move a dish card between days ---------------- */
+export type MoveError = "fixed" | "leftover" | "incompatible" | "absent" | "sameDay" | "notFound";
+/** Swap one variant (same eaters) between two slots of the same meal on
+ *  different days. Fixed meals and leftover cards never move; both
+ *  dishes must be allowed for the eaters at the destination. */
+export function moveVariantSwap(
+  slots: PlanSlot[], persons: Person[], fixedMeals: FixedMeal[],
+  from: { day: number; meal: MealType }, toDay: number, personIds: string[],
+): { slots: PlanSlot[]; error?: MoveError } {
+  if (from.day === toDay) return { slots, error: "sameDay" };
+  const isFixed = (day: number) =>
+    fixedMeals.some((f) => f.day === day && f.meal === from.meal);
+  if (isFixed(from.day) || isFixed(toDay)) return { slots, error: "fixed" };
+  const fromSlot = slots.find((x) => x.day === from.day && x.meal === from.meal);
+  const toSlot = slots.find((x) => x.day === toDay && x.meal === from.meal);
+  if (!fromSlot || !toSlot || fromSlot.fixedMealId || toSlot.fixedMealId
+    || fromSlot.fixedBreakfast || toSlot.fixedBreakfast) {
+    return { slots, error: "fixed" };
+  }
+  const key = [...personIds].sort().join("-");
+  const fromVariant = slotVariants(fromSlot, persons)
+    .find((v) => [...v.personIds].sort().join("-") === key);
+  const toVariant = slotVariants(toSlot, persons)
+    .find((v) => [...v.personIds].sort().join("-") === key);
+  if (!fromVariant || !toVariant) return { slots, error: "absent" };
+  if (fromVariant.leftover || toVariant.leftover) return { slots, error: "leftover" };
+  const eaters = persons.filter((p) => personIds.includes(p.id));
+  if (!eaters.every((p) => isPresent(p, toDay, from.meal)
+    && isPresent(p, from.day, from.meal))) return { slots, error: "absent" };
+  const fromRecipe = recipeById(fromVariant.recipeId);
+  const toRecipe = recipeById(toVariant.recipeId);
+  if (!fromRecipe || !toRecipe) return { slots, error: "notFound" };
+  const kidGroup = eaters.some((p) => p.diets.includes("kid"));
+  if (!recipeAllowed(fromRecipe, eaters) || !recipeAllowed(toRecipe, eaters)
+    || (kidGroup && (!fromRecipe.kidFriendly || !toRecipe.kidFriendly))) {
+    return { slots, error: "incompatible" };
+  }
+  const swapIn = (slot: PlanSlot, recipeId: string): PlanSlot => {
+    const variants = slotVariants(slot, persons).map((v) =>
+      [...v.personIds].sort().join("-") === key ? { ...v, recipeId } : v);
+    return { ...slot, variants, recipeId: variants[0]?.recipeId ?? null, skipped: false };
+  };
+  return {
+    slots: slots.map((slot) =>
+      slot.day === from.day && slot.meal === from.meal ? swapIn(slot, toVariant.recipeId)
+      : slot.day === toDay && slot.meal === from.meal ? swapIn(slot, fromVariant.recipeId)
+      : slot),
+  };
+}
+
+/* ---------------- CR29: manually imposed dish ---------------- */
+/** Assign a pinned dish to eaters at a slot; other variants keep the
+ *  remaining eaters. Works on empty slots too (pin before generating). */
+export function assignManualDish(
+  slots: PlanSlot[], persons: Person[],
+  day: number, meal: MealType, recipeId: string, personIds: string[],
+): PlanSlot[] {
+  const existing = slots.find((x) => x.day === day && x.meal === meal);
+  const kept: MealVariant[] = [];
+  if (existing && !existing.fixedMealId && !existing.fixedBreakfast) {
+    for (const v of slotVariants(existing, persons)) {
+      const rest = v.personIds.filter((id) => !personIds.includes(id));
+      if (rest.length) kept.push({ ...v, personIds: rest });
+    }
+  }
+  const variants = [...kept, { personIds, recipeId, manual: true }];
+  const slot: PlanSlot = {
+    day, meal, recipeId: variants[0].recipeId, variants,
+    locked: false, skipped: false,
+    servingsOverride: existing?.servingsOverride ?? null,
+    leftover: variants.some((v) => v.leftover),
+  };
+  return existing
+    ? slots.map((x) => (x.day === day && x.meal === meal ? slot : x))
+    : [...slots, slot];
+}
+
+export function unpinVariant(
+  slots: PlanSlot[], day: number, meal: MealType, personIds: string[],
+): PlanSlot[] {
+  const key = [...personIds].sort().join("-");
+  return slots.map((slot) => slot.day === day && slot.meal === meal
+    ? {
+        ...slot,
+        variants: slot.variants?.map((v) =>
+          [...v.personIds].sort().join("-") === key
+            ? { ...v, manual: undefined } : v),
+      }
+    : slot);
+}
+
+/** Why a manual dish breaks rules (user may confirm anyway, CR29). */
+export function manualDishWarnings(
+  recipe: Recipe, eaters: Person[], slots: PlanSlot[], persons: Person[],
+): string[] {
+  const warnings: string[] = [];
+  if (!recipeAllowed(recipe, eaters)) warnings.push("incompatible");
+  if (eaters.some((p) => p.diets.includes("kid")) && !recipe.kidFriendly) {
+    warnings.push("kid");
+  }
+  const meta = recipe.customMeta;
+  if (meta) {
+    const count = slots.flatMap((s) => slotVariants(s, persons))
+      .filter((v) => v.recipeId === recipe.id && !v.leftover).length;
+    if (meta.frequencyTime === "w" && count >= meta.frequencyNum) {
+      warnings.push("frequency");
+    }
+  }
+  return [...new Set(warnings)];
 }

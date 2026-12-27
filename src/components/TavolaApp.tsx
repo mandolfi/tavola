@@ -9,10 +9,10 @@ import {
   expandPresence, generatePlan, normalizePerson, objectiveAvailable,
   planNeedsRepair, planNeedsVariantMigration,
   planTotals, presencePattern, presentPersons, servingsFor, sharedBaseIngredients,
-  recipeById, setExtraRecipes, slotVariants, variantServings,
+  recipeById, setCustomRecipes, setExtraRecipes, slotVariants, variantServings,
   type BreakfastPreset, type Diet, type FixedItem, type FixedMeal,
   type FixedMealPreset, type InventoryItem, type Locale, type MealType, type Objective,
-  type MealVariant, type Person, type PlanSlot, type ShoppingItem,
+  type MealVariant, type Person, type PlanSlot, type RecipeSourceMode, type ShoppingItem,
 } from "@/lib/core";
 import { ingredientById, type Recipe } from "@/lib/recipes";
 import { demoState, emptyState, normalizeState, type HouseholdState } from "@/lib/state";
@@ -27,6 +27,9 @@ import { authClient } from "@/lib/auth/client";
 import LanguageSwitcher from "./LanguageSwitcher";
 import { SHOP_URLS } from "@/lib/retailers";
 import { translateUnmappedIngredient } from "@/lib/themealdb";
+import { customRecipesToRecipes } from "@/lib/custom-recipes";
+import RecipesTab from "./RecipesTab";
+import WeekGrid from "./WeekGrid";
 import type { WeatherResult } from "@/lib/weather";
 
 const OBJECTIVES: Objective[] = ["zeroWaste", "lowCost", "lowCal", "balanced", "quick"];
@@ -37,7 +40,7 @@ const ALLERGENS: Record<Locale, Record<string, string>> = {
   de: { gluten: "Gluten", milk: "Milch", egg: "Ei", tree_nuts: "Schalenfrüchte", peanut: "Erdnuss", soy: "Soja", fish: "Fisch", shellfish: "Schalentiere", sesame: "Sesam", mustard: "Senf" },
 };
 
-type Tab = "week" | "home" | "family" | "shopping" | "account";
+type Tab = "week" | "recipes" | "home" | "family" | "shopping" | "account";
 
 const uid = () => Math.random().toString(36).slice(2, 10);
 const fmtQty = (qty: number, unit: string) =>
@@ -88,6 +91,9 @@ export default function TavolaApp({ locale, authConfigured }: { locale: Locale; 
     if (state?.externalRecipes?.length) setExtraRecipes(state.externalRecipes);
   }, [state?.externalRecipes]);
   useEffect(() => {
+    setCustomRecipes(customRecipesToRecipes(state?.customRecipes ?? []));
+  }, [state?.customRecipes]);
+  useEffect(() => {
     let cancelled = false;
     fetch("/api/recipes/themealdb")
       .then((r) => r.json())
@@ -119,6 +125,7 @@ export default function TavolaApp({ locale, authConfigured }: { locale: Locale; 
     return () => { cancelled = true; };
   }, [state?.settings.lat, state?.settings.lon]);
   const [tab, setTab] = useState<Tab>("week");
+  const [weekView, setWeekView] = useState<"grid" | "list">("grid");
   const [selected, setSelected] = useState<PlanSlot | null>(null);
   const syncTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -218,7 +225,8 @@ export default function TavolaApp({ locale, authConfigured }: { locale: Locale; 
   }
 
   const tabs: { id: Tab; label: DictKey }[] = [
-    { id: "week", label: "app.week" }, { id: "home", label: "app.home" },
+    { id: "week", label: "app.week" }, { id: "recipes", label: "app.recipes" },
+    { id: "home", label: "app.home" },
     { id: "family", label: "app.family" }, { id: "shopping", label: "app.shopping" },
     { id: "account", label: "app.account" },
   ];
@@ -248,17 +256,53 @@ export default function TavolaApp({ locale, authConfigured }: { locale: Locale; 
           <div className="card p-5">
             <h1 className="font-display text-2xl text-deepgreen">{t(locale, "week.goal")}</h1>
             <div className="mt-3 flex flex-wrap gap-2">
-              {OBJECTIVES.map((o) => (
+              {OBJECTIVES.map((o) => {
+                const sourced = {
+                  quick: state.customRecipes.some((r) => r.prepTime != null),
+                  lowCal: state.customRecipes.some((r) => r.calories != null),
+                };
+                return (
                 <button key={o} aria-pressed={state.settings.objective === o}
-                  disabled={!objectiveAvailable(o)}
-                  title={!objectiveAvailable(o) ? t(locale, "objective.unavailable") : undefined}
+                  disabled={!objectiveAvailable(o, sourced)}
+                  title={!objectiveAvailable(o, sourced) ? t(locale, "objective.unavailable") : undefined}
                   className={`chip ${state.settings.objective === o ? "chip-on" : ""} disabled:cursor-not-allowed disabled:opacity-45`}
                   onClick={() => regenerate({ ...state.settings, objective: o, seed: state.settings.seed + 1 })}>
                   {t(locale, `objective.${o}` as DictKey)}
                 </button>
-              ))}
+                );
+              })}
             </div>
-            <p className="mt-3 text-sm text-ink/65">{t(locale, "objective.unavailable")}</p>
+            <p className="mt-3 text-sm text-ink/65">{t(locale, "objective.unavailable")} {t(locale, "recipes.sourcedObjectives")}</p>
+            <div className="mt-4 flex flex-wrap items-center gap-2">
+              <span className="text-sm font-semibold text-deepgreen">{t(locale, "source.title")}</span>
+              {(["mine", "database", "both"] as RecipeSourceMode[]).map((mode) => (
+                <button key={mode} aria-pressed={(state.settings.recipeSource ?? "both") === mode}
+                  className={`chip ${(state.settings.recipeSource ?? "both") === mode ? "chip-on" : ""}`}
+                  onClick={() => regenerate({ ...state.settings, recipeSource: mode, seed: state.settings.seed + 1 })}>
+                  {t(locale, `source.${mode}` as DictKey)}
+                </button>
+              ))}
+              <span className="ml-auto flex gap-1" role="group" aria-label="view">
+                {(["grid", "list"] as const).map((v) => (
+                  <button key={v} aria-pressed={weekView === v}
+                    className={`chip ${weekView === v ? "chip-on" : ""}`}
+                    onClick={() => setWeekView(v)}>
+                    {t(locale, v === "grid" ? "week.viewGrid" : "week.viewList")}
+                  </button>
+                ))}
+              </span>
+            </div>
+            {state.settings.recipeSource === "mine" && state.customRecipes.length === 0 && (
+              <p role="alert" className="mt-3 rounded-2xl bg-amber-100 px-4 py-3 text-sm font-bold text-amber-900">
+                {t(locale, "source.mineEmpty")}
+              </p>
+            )}
+            {state.settings.recipeSource === "mine" && state.customRecipes.length > 0
+              && state.customRecipes.length < 14 && (
+              <p className="mt-3 rounded-2xl bg-parchment px-4 py-3 text-sm font-semibold text-deepgreen">
+                {t(locale, "source.mineFew", { n: state.customRecipes.length })}
+              </p>
+            )}
             <div className="mt-5 grid gap-4 sm:grid-cols-2">
               <div className="text-sm font-semibold text-deepgreen">{t(locale, "week.vegDays")}
                 <div className="mt-1"><Stepper label={t(locale, "week.vegDays")} value={state.settings.vegetarianDays} min={0} max={7}
@@ -335,6 +379,10 @@ export default function TavolaApp({ locale, authConfigured }: { locale: Locale; 
           <FixedMealsEditor locale={locale} state={state} update={update}
             onChange={() => regenerate()} />
 
+          {weekView === "grid" ? (
+            <WeekGrid locale={locale} state={state} slots={slots} update={update}
+              onSelect={setSelected} />
+          ) : (
           <div className="mt-5 grid gap-4 lg:grid-cols-7 md:grid-cols-2">
             {[0, 1, 2, 3, 4, 5, 6].map((day) => (
               <div key={day} className="card p-3">
@@ -377,6 +425,9 @@ export default function TavolaApp({ locale, authConfigured }: { locale: Locale; 
                                 {recipe?.source === "themealdb" && (
                                   <span className="ml-1 rounded-full bg-olive/15 px-1.5 py-0.5 text-[10px] font-bold text-olive">TheMealDB</span>
                                 )}
+                                {recipe?.source === "custom" && (
+                                  <span className="ml-1 rounded-full bg-terracotta/15 px-1.5 py-0.5 text-[10px] font-bold text-terracotta">{t(locale, "recipes.sourceCustom")}</span>
+                                )}
                                 {variant.leftover ? ` · ${leftoverLabel(locale, variant)}` : ""}
                               </span>
                             );
@@ -399,9 +450,11 @@ export default function TavolaApp({ locale, authConfigured }: { locale: Locale; 
               </div>
             ))}
           </div>
+          )}
         </section>
       )}
 
+      {tab === "recipes" && <RecipesTab locale={locale} state={state} update={update} />}
       {tab === "home" && <HomeTab locale={locale} state={state} update={update} />}
       {tab === "family" && <FamilyTab locale={locale} state={state} update={update} />}
       {tab === "shopping" && (
@@ -417,10 +470,10 @@ export default function TavolaApp({ locale, authConfigured }: { locale: Locale; 
       )}
 
       <nav className="fixed inset-x-0 bottom-0 z-40 border-t border-sand bg-cream/95 backdrop-blur md:hidden" aria-label="App">
-        <div className="grid grid-cols-5">
+        <div className="grid grid-cols-6">
           {tabs.map((x) => (
             <button key={x.id} onClick={() => setTab(x.id)}
-              className={`py-3 text-xs font-bold ${tab === x.id ? "text-terracotta" : "text-deepgreen"}`}>
+              className={`truncate px-0.5 py-3 text-[10px] font-bold leading-tight ${tab === x.id ? "text-terracotta" : "text-deepgreen"}`}>
               {t(locale, x.label)}
             </button>
           ))}
@@ -569,14 +622,35 @@ function MealDetail({ locale, slot, state, onClose, patchSlot }: {
                 {variant.leftover ? ` · ${leftoverLabel(locale, variant)}` : ""}
               </h3>
               <p className="text-sm text-ink/60">
-                {vServings} {t(locale, "meal.servings")} · {t(locale, "recipe.noNutrition")}
+                {vServings} {t(locale, "meal.servings")}
+                {recipe.minutes != null || recipe.kcal != null
+                  ? ` · ${[recipe.minutes != null ? `${recipe.minutes} min` : null,
+                      recipe.kcal != null ? `${recipe.kcal} kcal` : null].filter(Boolean).join(" · ")}`
+                  : ` · ${t(locale, "recipe.noNutrition")}`}
               </p>
               <p className="text-sm text-ink/60">
                 {t(locale, "recipe.quantityAssumption", {
                   basis: t(locale, recipe.quantityBasis === "themealdb-4-servings-assumption"
-                    ? "recipe.basisMealDb" : "recipe.basisLocal"),
+                    ? "recipe.basisMealDb"
+                    : recipe.quantityBasis === "custom-servings" ? "recipes.basisCustom"
+                    : recipe.quantityBasis === "custom-assumed-4" ? "recipes.basisCustomAssumed"
+                    : "recipe.basisLocal"),
                 })}
               </p>
+              {recipe.customMeta?.noIngredients && (
+                <p className="mt-2 rounded-2xl bg-amber-100 px-3 py-2 text-sm font-bold text-amber-900">
+                  {t(locale, "recipes.noIngredients")}
+                </p>
+              )}
+              {recipe.source === "custom" && recipe.sourceUrl && (
+                <p className="mt-2 text-sm">
+                  <span className="chip chip-on">{t(locale, "recipes.sourceCustom")}</span>{" "}
+                  <a className="font-semibold text-terracotta underline"
+                    href={recipe.sourceUrl} target="_blank" rel="noreferrer">
+                    {t(locale, "recipe.original")} ↗
+                  </a>
+                </p>
+              )}
               {recipe.source === "themealdb" && (
                 <div className="mt-3">
                   {recipe.photoUrl && (
@@ -1325,7 +1399,7 @@ function FamilyTab({ locale, state, update }: {
               <details className="mt-2" open>
                 <summary className="text-sm font-bold text-deepgreen">{t(locale, "family.accepted")}</summary>
                 <div className="mt-2 flex flex-wrap gap-2">
-                  {LOCAL_RECIPES.filter((r) => r.mealTypes.includes("dinner")).map((r) => {
+                  {[...customRecipesToRecipes(state.customRecipes), ...LOCAL_RECIPES].filter((r) => r.mealTypes.includes("dinner")).map((r) => {
                     const on = (person.acceptedRecipeIds ?? []).includes(r.id);
                     return (
                       <button key={r.id} aria-pressed={on} className={`chip ${on ? "chip-on" : ""}`}
