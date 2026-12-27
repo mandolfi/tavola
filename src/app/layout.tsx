@@ -1,5 +1,14 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import "./globals.css";
+
+/** CR35: explicit mobile viewport so phones stay in the mobile layout
+ * after login; browser "Desktop site" only widens the layout viewport,
+ * the responsive breakpoints handle 360/768/1280 without breaking. */
+export const viewport: Viewport = {
+  width: "device-width",
+  initialScale: 1,
+  viewportFit: "cover",
+};
 
 export const metadata: Metadata = {
   title: "Tavola — weekly meal planning & optimized groceries",

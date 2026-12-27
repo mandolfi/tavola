@@ -5,19 +5,21 @@ import { useRouter } from "next/navigation";
 import type { Locale } from "@/lib/core";
 import { t } from "@/lib/i18n";
 import { authClient } from "@/lib/auth/client";
+import { rememberLocale } from "./LanguageSwitcher";
 
 export default function AuthForm({
-  locale, mode, authConfigured,
-}: { locale: Locale; mode: "login" | "signup"; authConfigured: boolean }) {
+  locale, mode, authConfigured, sessionExpired = false,
+}: { locale: Locale; mode: "login" | "signup"; authConfigured: boolean; sessionExpired?: boolean }) {
   const router = useRouter();
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [error, setError] = useState("");
+  const [error, setError] = useState(sessionExpired ? t(locale, "auth.sessionExpired") : "");
   const [busy, setBusy] = useState(false);
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
+    rememberLocale(locale);
     if (!authConfigured) {
       localStorage.setItem("tavola-demo-user", email || "demo@tavola.local");
       router.push(`/${locale}/app`);
@@ -37,12 +39,26 @@ export default function AuthForm({
   }
 
   async function google() {
+    rememberLocale(locale);
     if (!authConfigured) {
       localStorage.setItem("tavola-demo-user", "demo@tavola.local");
       router.push(`/${locale}/app`);
       return;
     }
-    await authClient.signIn.social({ provider: "google", callbackURL: `/${locale}/app` });
+    // Absolute callback on the current origin (trusted domain) and a
+    // clean error landing page: a failed/expired verification must
+    // return to login with a message, never raw JSON (CR35).
+    const origin = window.location.origin;
+    try {
+      const result = await authClient.signIn.social({
+        provider: "google",
+        callbackURL: `${origin}/${locale}/app`,
+        errorCallbackURL: `${origin}/${locale}/login?auth_error=session_expired`,
+      } as Parameters<typeof authClient.signIn.social>[0]);
+      if ((result as { error?: unknown })?.error) throw new Error("auth");
+    } catch {
+      setError(t(locale, "auth.error"));
+    }
   }
 
   return (

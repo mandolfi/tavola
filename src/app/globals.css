@@ -3,7 +3,7 @@
 @tailwind utilities;
 
 html { scroll-behavior: smooth; }
-body { @apply bg-cream text-ink font-body antialiased; }
+body { @apply bg-cream text-ink font-body antialiased; overflow-x: clip; }
 :focus-visible { outline: 3px solid #C0562F; outline-offset: 2px; border-radius: 4px; }
 .chip { @apply inline-flex items-center gap-1 rounded-full border border-sand bg-white/70 px-3 py-1 text-sm; }
 .chip-on { @apply border-terracotta bg-terracotta text-white; }

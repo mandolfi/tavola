@@ -24,7 +24,7 @@ import {
 } from "@/lib/catalog";
 import { t, type DictKey } from "@/lib/i18n";
 import { authClient } from "@/lib/auth/client";
-import LanguageSwitcher from "./LanguageSwitcher";
+import LanguageSwitcher, { rememberLocale } from "./LanguageSwitcher";
 import { SHOP_URLS } from "@/lib/retailers";
 import { translateUnmappedIngredient } from "@/lib/themealdb";
 import { customRecipesToRecipes } from "@/lib/custom-recipes";
@@ -91,6 +91,9 @@ export default function TavolaApp({ locale, authConfigured }: { locale: Locale; 
   const router = useRouter();
   const [externalTick, setExternalTick] = useState(0);
   const [state, setState] = useState<HouseholdState | null>(null);
+  // CR35: the language you are using is the language you keep — persist
+  // it so auth callbacks/root never bounce an Italian user to English.
+  useEffect(() => { rememberLocale(locale); }, [locale]);
   useEffect(() => {
     if (state?.externalRecipes?.length) setExtraRecipes(state.externalRecipes);
   }, [state?.externalRecipes]);
