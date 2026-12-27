@@ -26,11 +26,12 @@ const allHome: Person["presence"] = {
   breakfast: [true, true], lunch: [true, true], dinner: [true, true], snack: [false, true],
 };
 
-/** Generic demo family — no real person's data. */
+/** Generic demo family — no real person's data. Profiles differ on
+ *  purpose (low-meat / standard / kids) so per-group variants show. */
 export function demoState(): HouseholdState {
   const persons: Person[] = [
     { id: "p1", name: "Anna (demo)", age: 38, likes: ["tomato", "spaghetti"], dislikes: [], diets: ["lowMeat"], allergies: [], presence: structuredClone(allHome), breakfast: { preset: "milkBiscuits" } },
-    { id: "p2", name: "Ben (demo)", age: 40, likes: [], dislikes: ["mushroom"], diets: ["highProtein"], allergies: [], presence: structuredClone(allHome), breakfast: { preset: "milkCereals" } },
+    { id: "p2", name: "Ben (demo)", age: 40, likes: [], dislikes: ["mushroom"], diets: [], allergies: [], presence: structuredClone(allHome), breakfast: { preset: "milkCereals" } },
     {
       id: "p3", name: "Mia (demo)", age: 9, likes: ["spaghetti"], dislikes: ["spinach"], diets: ["kid"], allergies: [],
       presence: { breakfast: [true, true], lunch: [false, true], dinner: [true, true], snack: [true, true] }, breakfast: { preset: "snackCake" },
@@ -54,7 +55,7 @@ export function demoState(): HouseholdState {
     role: "owner",
     persons: persons.map(normalizePerson),
     inventory,
-    settings: { objective: "zeroWaste", budget: 140, maxWeekdayMinutes: 40, vegetarianDays: 2, includeSnack: false, seed: 7 },
+    settings: { objective: "zeroWaste", budget: 140, maxWeekdayMinutes: 40, vegetarianDays: 1, includeSnack: false, seed: 7 },
     slots: [],
     accepted: false,
     customItems: [],
