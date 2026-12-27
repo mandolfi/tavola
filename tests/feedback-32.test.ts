@@ -155,8 +155,7 @@ describe("CR33 week grid back on mobile", () => {
     expect(src).not.toContain("selectedDay");
     expect(src).not.toContain("minimap-");
     expect(src).toContain("snap-x");
-    expect(src).toContain("74vw");
+    expect(src).toContain("85vw");
     expect(src).toContain("sticky top-0");
-    expect(src).toContain("sticky left-0");
   });
 });

@@ -1979,32 +1979,46 @@ export function moveVariantSwap(
   const key = [...personIds].sort().join("-");
   const fromVariant = slotVariants(fromSlot, persons)
     .find((v) => [...v.personIds].sort().join("-") === key);
-  const toVariant = slotVariants(toSlot, persons)
-    .find((v) => [...v.personIds].sort().join("-") === key);
-  if (!fromVariant || !toVariant) return { slots, error: "absent" };
-  if (fromVariant.leftover || toVariant.leftover) return { slots, error: "leftover" };
+  if (!fromVariant) return { slots, error: "absent" };
+  if (fromVariant.leftover) return { slots, error: "leftover" };
   const eaters = persons.filter((p) => personIds.includes(p.id));
   if (!eaters.every((p) => isPresent(p, toDay, from.meal)
     && isPresent(p, from.day, from.meal))) return { slots, error: "absent" };
-  const fromRecipe = recipeById(fromVariant.recipeId);
-  const toRecipe = recipeById(toVariant.recipeId);
-  if (!fromRecipe || !toRecipe) return { slots, error: "notFound" };
-  const kidGroup = eaters.some((p) => p.diets.includes("kid"));
-  if (!recipeAllowed(fromRecipe, eaters) || !recipeAllowed(toRecipe, eaters)
-    || (kidGroup && (!fromRecipe.kidFriendly || !toRecipe.kidFriendly))) {
-    return { slots, error: "incompatible" };
+  // The two evenings can be grouped differently: swap per person.
+  const theirs = slotVariants(toSlot, persons)
+    .map((v) => ({ ...v, personIds: v.personIds.filter((id) => personIds.includes(id)) }))
+    .filter((v) => v.personIds.length);
+  if (!personIds.every((id) => theirs.some((v) => v.personIds.includes(id)))) {
+    return { slots, error: "absent" };
   }
-  const swapIn = (slot: PlanSlot, recipeId: string): PlanSlot => {
-    const variants = slotVariants(slot, persons).map((v) =>
-      [...v.personIds].sort().join("-") === key ? { ...v, recipeId } : v);
+  if (theirs.some((v) => v.leftover)) return { slots, error: "leftover" };
+  for (const v of [fromVariant, ...theirs]) {
+    const recipe = recipeById(v.recipeId);
+    if (!recipe) return { slots, error: "notFound" };
+    const who = persons.filter((p) => v.personIds.includes(p.id));
+    if (!recipeAllowed(recipe, who)
+      || (who.some((p) => p.diets.includes("kid")) && !recipe.kidFriendly)) {
+      return { slots, error: "incompatible" };
+    }
+  }
+  const swapIn = (slot: PlanSlot, incoming: MealVariant[]): PlanSlot => {
+    const variants = slotVariants(slot, persons)
+      .map((v) => ({ ...v, personIds: v.personIds.filter((id) => !personIds.includes(id)) }))
+      .filter((v) => v.personIds.length);
+    for (const next of incoming) {
+      const same = variants.find((v) => v.recipeId === next.recipeId
+        && !v.leftover && Boolean(v.manual) === Boolean(next.manual));
+      if (same) same.personIds = [...same.personIds, ...next.personIds];
+      else variants.push({ ...next });
+    }
     return { ...slot, variants, recipeId: variants[0]?.recipeId ?? null, skipped: false };
   };
   // CR38: moving a source dish disconnects its next-day leftovers
   // (converted to a cooked dish) instead of orphaning them.
   return {
     slots: repairLeftovers(slots.map((slot) =>
-      slot.day === from.day && slot.meal === from.meal ? swapIn(slot, toVariant.recipeId)
-      : slot.day === toDay && slot.meal === from.meal ? swapIn(slot, fromVariant.recipeId)
+      slot.day === from.day && slot.meal === from.meal ? swapIn(slot, theirs)
+      : slot.day === toDay && slot.meal === from.meal ? swapIn(slot, [fromVariant])
       : slot), persons).slots,
   };
 }
