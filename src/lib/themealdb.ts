@@ -231,6 +231,8 @@ export interface MappedMeal { recipe: Recipe; mapped: number; total: number }
 export function mapMeal(meal: TheMealDbMeal): MappedMeal | null {
   const category = meal.strCategory ?? "";
   if (!(THEMEALDB_CATEGORIES as readonly string[]).includes(category)) return null;
+  const mealTypes = mealTypesForExternal(meal.strMeal);
+  if (!mealTypes) return null; // dessert, not a family meal (CR15)
 
   const ingredients: { id: string; qty: number }[] = [];
   const unmapped: string[] = [];
@@ -265,9 +267,14 @@ export function mapMeal(meal: TheMealDbMeal): MappedMeal | null {
     mapped, total,
     recipe: {
       id: `themealdb-${meal.idMeal}`,
-      // Original name in every locale — no invented translations.
-      names: { en: name, it: name, de: name },
-      mealTypes: ["lunch", "dinner"],
+      // Curated IT/DE names (CR16); proper names stay proper.
+      names: {
+        en: name,
+        it: translateMealName(name, "it"),
+        de: translateMealName(name, "de"),
+      },
+      mealTypes,
+      fastFood: isFastFoodName(name) || undefined,
       minutes: 35, // declared estimate (TheMealDB has no times)
       kcal: 620, protein: 30, // declared estimates
       mainProtein: CATEGORY_PROTEIN[category] ?? "dairy",
@@ -285,4 +292,225 @@ export function mapMeal(meal: TheMealDbMeal): MappedMeal | null {
       estimated: true,
     },
   };
+}
+
+/* ---------------- CR16: honest free translation ----------------
+ * Curated IT/DE names for the dishes in the fetched pool. Proper names
+ * stay proper (Fettuccine Alfredo, Chick-Fil-A) with a translated
+ * description where it helps. Unknown dishes get a conservative
+ * food-word translation, or keep the English name — never invented
+ * word salad. Instructions stay English, clearly labelled in the UI:
+ * MyMemory's anonymous free quota was already exhausted when tested
+ * (HTTP 429 on the first call, 2026-12-27), so a half-broken machine
+ * translation is worse than an honest label + original link. */
+const NAME_TRANSLATIONS: Record<string, { it: string; de: string }> = {
+  "fettuccine alfredo": { it: "Fettuccine Alfredo", de: "Fettuccine Alfredo" },
+  "macaroni pie": { it: "Pasta al forno con formaggio", de: "Makkaroni-Käse-Auflauf" },
+  "macaroni pudding": { it: "Budino di maccheroni", de: "Makkaroni-Pudding" },
+  "spaghetti alla carbonara": { it: "Spaghetti alla carbonara", de: "Spaghetti alla Carbonara" },
+  "syrian spaghetti": { it: "Spaghetti alla siriana", de: "Syrische Spaghetti" },
+  "15-minute chicken & halloumi burgers": { it: "Hamburger di pollo e halloumi (15 min)", de: "Hähnchen-Halloumi-Burger (15 Min.)" },
+  "belgian waterzooi chicken": { it: "Waterzooi di pollo belga", de: "Belgisches Hähnchen-Waterzooi" },
+  "brown stew chicken": { it: "Pollo stufato giamaicano", de: "Jamaikanisches geschmortes Hähnchen" },
+  "chick-fil-a sandwich": { it: "Chick-Fil-A Sandwich (panino al pollo fritto)", de: "Chick-Fil-A Sandwich (frittiertes Hähnchen-Sandwich)" },
+  "chicken & chorizo rice pot": { it: "Riso in pentola con pollo e chorizo", de: "Reistopf mit Hähnchen und Chorizo" },
+  "chicken & mushroom hotpot": { it: "Pollo e funghi in umido", de: "Geschmortes Hähnchen mit Pilzen" },
+  "chicken alfredo primavera": { it: "Pollo Alfredo con verdure", de: "Hähnchen Alfredo mit Gemüse" },
+  "arepa pelua": { it: "Arepa pelúa (manzo e formaggio)", de: "Arepa pelúa (Rind und Käse)" },
+  "beef and mustard pie": { it: "Torta salata manzo e senape", de: "Rindfleisch-Senf-Pie" },
+  "beef and oyster pie": { it: "Torta salata manzo e ostriche", de: "Rindfleisch-Austern-Pie" },
+  "beef banh mi bowls with sriracha mayo, carrot & pickled cucumber": { it: "Bowl bánh mì di manzo con maionese sriracha, carote e cetrioli", de: "Rindfleisch-Bánh-mì-Bowls mit Sriracha-Mayo, Karotten und Gurken" },
+  "bai sach chrouk – grilled pork with rice": { it: "Bai sach chrouk (maiale grigliato con riso)", de: "Bai Sach Chrouk (gegrilltes Schwein mit Reis)" },
+  "barbecue pork buns": { it: "Panini al maiale barbecue", de: "BBQ-Schweinefleisch-Brötchen" },
+  "boxty breakfast": { it: "Colazione boxty (frittelle di patate irlandesi)", de: "Boxty-Frühstück (irische Kartoffelpuffer)" },
+  "bryndzové halušky": { it: "Bryndzové halušky (gnocchetti di patate con formaggio di pecora)", de: "Bryndzové halušky (Kartoffelklößchen mit Schafskäse)" },
+  "chickpea, chorizo & spinach stew": { it: "Stufato di ceci, chorizo e spinaci", de: "Kichererbsen-Chorizo-Spinat-Eintopf" },
+  "baked salmon with fennel & tomatoes": { it: "Salmone al forno con finocchio e pomodori", de: "Gebackener Lachs mit Fenchel und Tomaten" },
+  "bang bang prawn salad": { it: "Insalata di gamberi bang bang", de: "Bang-Bang-Garnelensalat" },
+  "barramundi with moroccan spices": { it: "Barramundi alle spezie marocchine", de: "Barramundi mit marokkanischen Gewürzen" },
+  "camaro grelhado com molho cru (grilled prawns with green onion sauce)": { it: "Gamberi grigliati con salsa alle cipolline", de: "Gegrillte Garnelen mit Frühlingszwiebel-Sauce" },
+  "air fryer patatas bravas": { it: "Patatas bravas in friggitrice ad aria", de: "Patatas bravas aus der Heißluftfritteuse" },
+  "algerian flafla (bell pepper salad)": { it: "Flafla algerina (insalata di peperoni)", de: "Algerische Flafla (Paprikasalat)" },
+  "aubergine & hummus grills": { it: "Melanzane grigliate con hummus", de: "Gegrillte Aubergine mit Hummus" },
+  "aubergine couscous salad": { it: "Insalata di couscous e melanzane", de: "Auberginen-Couscous-Salat" },
+  "baingan bharta": { it: "Baingan bharta (curry di melanzane)", de: "Baingan Bharta (Auberginen-Curry)" },
+  "beetroot latkes": { it: "Latkes di barbabietola", de: "Rote-Bete-Latkes" },
+  "black beans hotpot": { it: "Stufato di fagioli neri", de: "Eintopf mit schwarzen Bohnen" },
+  "braised stuffed cabbage": { it: "Involtini di cavolo brasati", de: "Geschmorte gefüllte Kohlblätter" },
+  "fasoliyyeh bi z-zayt (syrian green beans with olive oil)": { it: "Fagiolini siriani all'olio d'oliva", de: "Syrische grüne Bohnen in Olivenöl" },
+  "teriyaki chicken casserole": { it: "Pollo teriyaki al forno", de: "Teriyaki-Hähnchen-Auflauf" },
+};
+
+/** Conservative food-word fallback for dishes outside the curated pool. */
+const NAME_WORDS: [RegExp, string, string][] = [
+  [/\bchicken\b/gi, "pollo", "Hähnchen"],
+  [/\bbeef\b/gi, "manzo", "Rindfleisch"],
+  [/\bpork\b/gi, "maiale", "Schwein"],
+  [/\blamb\b/gi, "agnello", "Lamm"],
+  [/\bsalmon\b/gi, "salmone", "Lachs"],
+  [/\bprawns?\b/gi, "gamberi", "Garnelen"],
+  [/\bfish\b/gi, "pesce", "Fisch"],
+  [/\bsalad\b/gi, "insalata", "Salat"],
+  [/\bsoup\b/gi, "zuppa", "Suppe"],
+  [/\bstew\b/gi, "stufato", "Eintopf"],
+  [/\bbaked\b/gi, "al forno", "gebacken"],
+  [/\bgrilled\b/gi, "grigliato", "gegrillt"],
+  [/\bfried\b/gi, "fritto", "gebraten"],
+  [/\broast(ed)?\b/gi, "arrosto", "gebraten"],
+  [/\bwith\b/gi, "con", "mit"],
+  [/\band\b/gi, "e", "und"],
+  [/\bbreakfast\b/gi, "colazione", "Frühstück"],
+  [/\bsandwich(es)?\b/gi, "panino", "Sandwich"],
+  [/\bcheese\b/gi, "formaggio", "Käse"],
+  [/\bpotato(es)?\b/gi, "patate", "Kartoffeln"],
+  [/\bmushrooms?\b/gi, "funghi", "Pilze"],
+  [/\btomatoes\b/gi, "pomodori", "Tomaten"],
+  [/\bspinach\b/gi, "spinaci", "Spinat"],
+  [/\baubergine\b/gi, "melanzane", "Aubergine"],
+  [/\bcurry\b/gi, "curry", "Curry"],
+  [/\brice\b/gi, "riso", "Reis"],
+];
+
+export function translateMealName(name: string, locale: "it" | "de"): string {
+  const curated = NAME_TRANSLATIONS[name.trim().toLowerCase()];
+  if (curated) return curated[locale];
+  let out = name;
+  let changed = false;
+  for (const [re, it, de] of NAME_WORDS) {
+    const next = out.replace(re, locale === "it" ? it : de);
+    if (next !== out) { changed = true; out = next; }
+  }
+  if (!changed) return name; // proper name we cannot translate honestly
+  return out.charAt(0).toUpperCase() + out.slice(1);
+}
+
+/** Common unmapped ingredients, IT/DE. Proper names (mirin, sriracha,
+ *  halloumi, chorizo) are the same word in all three languages. */
+const INGREDIENT_TRANSLATIONS: Record<string, { it: string; de: string }> = {
+  "fish sauce": { it: "Salsa di pesce", de: "Fischsauce" },
+  "oyster sauce": { it: "Salsa di ostriche", de: "Austernsauce" },
+  "hot sauce": { it: "Salsa piccante", de: "Scharfe Sauce" },
+  "hotsauce": { it: "Salsa piccante", de: "Scharfe Sauce" },
+  "sweet chilli sauce": { it: "Salsa agrodolce al peperoncino", de: "Süße Chilisauce" },
+  "barbeque sauce": { it: "Salsa barbecue", de: "BBQ-Sauce" },
+  "barbecue sauce": { it: "Salsa barbecue", de: "BBQ-Sauce" },
+  "pickle juice": { it: "Succo di sottaceti", de: "Gurkensud" },
+  "sesame seed burger buns": { it: "Panini burger al sesamo", de: "Burgerbrötchen mit Sesam" },
+  "burger buns": { it: "Panini burger", de: "Burgerbrötchen" },
+  "buns": { it: "Panini", de: "Brötchen" },
+  "water": { it: "Acqua", de: "Wasser" },
+  "evaporated milk": { it: "Latte evaporato", de: "Kondensmilch" },
+  "clotted cream": { it: "Clotted cream", de: "Clotted Cream" },
+  "monterey jack cheese": { it: "Formaggio Monterey Jack", de: "Monterey-Jack-Käse" },
+  "colby jack cheese": { it: "Formaggio Colby Jack", de: "Colby-Jack-Käse" },
+  "pecorino": { it: "Pecorino", de: "Pecorino" },
+  "bryndza cheese": { it: "Formaggio bryndza", de: "Bryndza-Käse" },
+  "fennel": { it: "Finocchio", de: "Fenchel" },
+  "shallots": { it: "Scalogno", de: "Schalotten" },
+  "chestnut": { it: "Castagne", de: "Kastanien" },
+  "cooked chestnut": { it: "Castagne cotte", de: "Gekochte Kastanien" },
+  "cranberry": { it: "Mirtilli rossi", de: "Cranberrys" },
+  "cabbage leaves": { it: "Foglie di cavolo", de: "Kohlblätter" },
+  "bean sprouts": { it: "Germogli di soia", de: "Sojasprossen" },
+  "barramundi": { it: "Barramundi", de: "Barramundi" },
+  "oysters": { it: "Ostriche", de: "Austern" },
+  "duck legs": { it: "Cosce d'anatra", de: "Entenkeulen" },
+  "lasagne sheets": { it: "Sfoglie per lasagne", de: "Lasagneplatten" },
+  "squash": { it: "Zucca", de: "Kürbis" },
+  "red pepper flakes": { it: "Peperoncino in fiocchi", de: "Chiliflocken" },
+  "allspice": { it: "Pimento", de: "Piment" },
+  "tamarind paste": { it: "Pasta di tamarindo", de: "Tamarindenpaste" },
+  "shortening": { it: "Grasso vegetale", de: "Pflanzenfett" },
+  "scotch bonnet": { it: "Peperoncino scotch bonnet", de: "Scotch-Bonnet-Chili" },
+  "black olives": { it: "Olive nere", de: "Schwarze Oliven" },
+  "green olives": { it: "Olive verdi", de: "Grüne Oliven" },
+  "sun-dried tomatoes": { it: "Pomodori secchi", de: "Getrocknete Tomaten" },
+  "pilchards": { it: "Sardine", de: "Sardinen" },
+  "red chilli": { it: "Peperoncino rosso", de: "Rote Chili" },
+  "green chilli": { it: "Peperoncino verde", de: "Grüne Chili" },
+  "sugar snap peas": { it: "Taccole", de: "Zuckerschoten" },
+  "fromage frais": { it: "Fromage frais", de: "Fromage frais" },
+  "beetroot": { it: "Barbabietola", de: "Rote Bete" },
+  "rocket": { it: "Rucola", de: "Rucola" },
+  "soured cream and chive dip": { it: "Dip di panna acida ed erba cipollina", de: "Sauerrahm-Schnittlauch-Dip" },
+  "lean minced steak": { it: "Manzo macinato magro", de: "Mageres Rinderhack" },
+  "pork belly slices": { it: "Pancetta di maiale a fette", de: "Schweinebauch-Scheiben" },
+  "black pudding": { it: "Sanguinaccio", de: "Blutwurst" },
+  "bacon lardon": { it: "Cubetti di pancetta", de: "Speckwürfel" },
+  "dried white beans": { it: "Fagioli bianchi secchi", de: "Getrocknete weiße Bohnen" },
+  "paella rice": { it: "Riso per paella", de: "Paella-Reis" },
+  "savoy cabbage": { it: "Verza", de: "Wirsing" },
+  "brussels sprouts": { it: "Cavolini di Bruxelles", de: "Rosenkohl" },
+  "kielbasa": { it: "Kielbasa (salsiccia polacca)", de: "Kielbasa (polnische Wurst)" },
+  "morning glory": { it: "Spinaci d'acqua", de: "Wasserspinat" },
+  "soya bean": { it: "Soia fermentata", de: "Fermentierte Sojabohnen" },
+  "casabe": { it: "Casabe (pane di manioca)", de: "Casabe (Maniokbrot)" },
+  "turkey ham": { it: "Prosciutto di tacchino", de: "Putenschinken" },
+  "black eyed peas": { it: "Fagioli dall'occhio", de: "Augenbohnen" },
+  "kaffir lime leaves": { it: "Foglie di kaffir lime", de: "Kaffirlimettenblätter" },
+  "banana leaves": { it: "Foglie di banano", de: "Bananenblätter" },
+  "fish fillet": { it: "Filetto di pesce", de: "Fischfilet" },
+  "squid": { it: "Calamari", de: "Tintenfisch" },
+  "seafood stock": { it: "Brodo di pesce", de: "Fischfond" },
+  "daikon radish": { it: "Daikon", de: "Daikon-Rettich" },
+  "cajun": { it: "Spezie cajun", de: "Cajun-Gewürz" },
+  "salsa": { it: "Salsa", de: "Salsa" },
+  "little gem lettuce": { it: "Lattuga baby", de: "Mini-Römersalat" },
+  "lobster": { it: "Aragosta", de: "Hummer" },
+  "tobasco sauce": { it: "Salsa Tabasco", de: "Tabasco-Sauce" },
+  "salt cod": { it: "Baccalà", de: "Stockfisch" },
+  "padron peppers": { it: "Peperoni padrón", de: "Padrón-Paprika" },
+  "tempeh": { it: "Tempeh", de: "Tempeh" },
+  "baguette": { it: "Baguette", de: "Baguette" },
+  "raw vegetables": { it: "Verdure crude", de: "Rohes Gemüse" },
+  "vegan butter": { it: "Burro vegano", de: "Vegane Butter" },
+  "soya milk": { it: "Latte di soia", de: "Sojamilch" },
+  "green red lentils": { it: "Lenticchie verdi e rosse", de: "Grüne und rote Linsen" },
+  "almond milk": { it: "Latte di mandorla", de: "Mandelmilch" },
+  "flax eggs": { it: "Uova di lino", de: "Leinsamen-Eier" },
+  "cacao": { it: "Cacao", de: "Kakao" },
+  "coco sugar": { it: "Zucchero di cocco", de: "Kokosblütenzucker" },
+  "vanilla": { it: "Vaniglia", de: "Vanille" },
+  "mirin": { it: "Mirin", de: "Mirin" },
+  "challots": { it: "Scalogno", de: "Schalotten" },
+  "chopped onion": { it: "Cipolla tritata", de: "Gehackte Zwiebel" },
+  "mixed beef cuts": { it: "Tagli misti di manzo", de: "Gemischte Rindfleischstücke" },
+  "morcilla": { it: "Morcilla (sanguinaccio)", de: "Morcilla (Blutwurst)" },
+  "pigs trotters": { it: "Piedini di maiale", de: "Schweinsfüße" },
+  "oxtail": { it: "Coda di bue", de: "Ochsenschwanz" },
+  "sirloin steak": { it: "Bistecca di controfiletto", de: "Rindersteak" },
+  "dry sherry": { it: "Sherry secco", de: "Trockener Sherry" },
+  "goose fat": { it: "Grasso d'oca", de: "Gänseschmalz" },
+  "beef shin": { it: "Muscolo di manzo", de: "Rinderhaxe" },
+  "bouquet garni": { it: "Bouquet garni", de: "Bouquet garni" },
+  "celeriac": { it: "Sedano rapa", de: "Knollensellerie" },
+  "beef stock concentrate": { it: "Concentrato di brodo di manzo", de: "Rinderbrühe-Konzentrat" },
+};
+
+/** "Fish Sauce (2 tbsp)" -> "Salsa di pesce (2 tbsp)" in IT/DE. */
+export function translateUnmappedIngredient(
+  text: string, locale: "it" | "de",
+): string {
+  const m = text.match(/^(.*?)\s*(\(.*\))?$/);
+  const name = (m?.[1] ?? text).trim();
+  const suffix = m?.[2] ? ` ${m[2]}` : "";
+  const hit = INGREDIENT_TRANSLATIONS[name.toLowerCase()];
+  return hit ? hit[locale] + suffix : text;
+}
+
+/** CR15 meal sensibility for external dishes: a breakfast dish is not
+ *  dinner, a salad is lunch, a sandwich is lunch fast-food, a pudding
+ *  is dessert — none of them a cooked family dinner. */
+export function mealTypesForExternal(name: string): Recipe["mealTypes"] | null {
+  const n = name.toLowerCase();
+  if (/\b(pudding|dessert|cake|ice cream|cheesecake|brownie|muffin)\b/.test(n)
+    && !/\bfish ?cakes?\b/.test(n)) return null; // dessert, not a meal
+  if (/\bbreakfast\b/.test(n)) return ["breakfast"];
+  if (/\bsandwich(es)?\b|\bbuns\b|\bsloppy joes\b/.test(n)) return ["lunch"];
+  if (/\bsalad\b/.test(n)) return ["lunch"];
+  return ["lunch", "dinner"];
+}
+
+export function isFastFoodName(name: string): boolean {
+  return /\b(sandwich(es)?|burgers?|buns|sloppy joes|hot ?dogs?|tacos?|wraps?)\b/i.test(name);
 }
