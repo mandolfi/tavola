@@ -1926,6 +1926,24 @@ export function unpinVariant(
     : slot);
 }
 
+/** CR39 — lock/unlock the dish already on a card: flips the manual
+ *  pin, so a locked dish survives regeneration with the "your
+ *  choice" badge, exactly like a dish imposed via the pin dialog.
+ *  Leftover variants are derived, never lockable: no-op. */
+export function toggleVariantPin(
+  slots: PlanSlot[], day: number, meal: MealType, personIds: string[],
+): PlanSlot[] {
+  const key = [...personIds].sort().join("-");
+  return slots.map((slot) => slot.day === day && slot.meal === meal
+    ? {
+        ...slot,
+        variants: slot.variants?.map((v) =>
+          [...v.personIds].sort().join("-") === key && !v.leftover
+            ? { ...v, manual: v.manual ? undefined : true } : v),
+      }
+    : slot);
+}
+
 /** Why a manual dish breaks rules (user may confirm anyway, CR29). */
 export function manualDishWarnings(
   recipe: Recipe, eaters: Person[], slots: PlanSlot[], persons: Person[],

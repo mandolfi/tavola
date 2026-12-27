@@ -4,8 +4,11 @@
 // cards between days you cannot see. Mobile columns are ~74vw with
 // snap scrolling (next day peeks in), sticky day headers and meal
 // labels, meal+day repeated inside every cell, compact cards.
-// Move: drag (desktop) or tap "Move" then tap the destination cell —
-// thick-border highlight + swap preview, tap again / Confirm to swap.
+// Move: drag (desktop mouse, touch press-and-hold) onto the
+// destination cell — thick-border highlight + swap preview.
+// CR39: no "Move" button on cards (Marco: useless, eats space);
+// instead a small centred lock button at the card bottom toggles
+// the pin (locked dish survives regeneration, "your choice" badge).
 //
 // CR36 — drag flicker fix. Root causes: dragleave fires crossing every
 // child inside a cell and dragover re-set the target, so highlight and
@@ -20,7 +23,7 @@
 import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   allRecipes, assignManualDish, leftoverExtraServings, manualDishWarnings, moveVariantSwap,
-  presentPersons, recipeById, recipeInSourceMode, slotVariants, unpinVariant,
+  presentPersons, recipeById, recipeInSourceMode, slotVariants, toggleVariantPin,
   type FixedMeal, type Locale, type MealType, type Person, type PlanSlot,
 } from "@/lib/core";
 import {
@@ -189,24 +192,44 @@ export default function WeekGrid({ locale, state, slots, update, onSelect }: {
     else setTarget({ day, meal });
   }, [doMove, setTarget]);
 
-  const onMoveTap = useCallback((move: PendingMove, leftover: boolean) => {
-    if (leftover) {
-      setMessage(t(locale, "week.moveError.leftover"));
-      return;
-    }
-    setTarget(null);
-    setMessage("");
-    setPendingMove(move);
-  }, [locale, setPendingMove, setTarget]);
-
-  const onUnpin = useCallback((day: number, meal: MealType, personIds: string[]) => {
+  const onTogglePin = useCallback((day: number, meal: MealType, personIds: string[]) => {
     const currentSlots = slotsRef.current;
     setUndoSlots(currentSlots);
     update((st) => ({
       ...st, accepted: false,
-      slots: unpinVariant(currentSlots, day, meal, personIds),
+      slots: toggleVariantPin(currentSlots, day, meal, personIds),
     }));
   }, [update]);
+
+  // CR39 — touch drag (press-and-hold, then drag): resolve the cell
+  // under the finger; target state still changes only on cell change.
+  const onTouchDragMove = useCallback((x: number, y: number) => {
+    if (!pendingRef.current) return;
+    const el = document.elementFromPoint(x, y)
+      ?.closest<HTMLElement>("[data-grid-cell]");
+    if (!el) return;
+    const [meal, day] = (el.dataset.gridCell ?? "").split("-");
+    if (meal && day) setTarget({ day: Number(day), meal: meal as MealType });
+  }, [setTarget]);
+
+  const onTouchDragEnd = useCallback(() => {
+    const move = pendingRef.current;
+    const target = dragOverRef.current;
+    if (!move) return;
+    if (target && target.meal === move.meal && target.day !== move.day) {
+      const err = moveErrorsRef.current.get(`${target.day}-${target.meal}`) ?? null;
+      if (err) {
+        setMessage(t(locale, `week.moveError.${err}` as DictKey));
+        setPendingMove(null);
+        setTarget(null);
+        return;
+      }
+      doMove(move, target.day);
+      return;
+    }
+    setPendingMove(null);
+    setTarget(null);
+  }, [locale, doMove, setPendingMove, setTarget]);
 
   const onPin = useCallback((day: number, meal: MealType) => {
     setPinning({ day, meal });
@@ -298,8 +321,9 @@ export default function WeekGrid({ locale, state, slots, update, onSelect }: {
                       onDragLeaveCell={onDragLeaveCell}
                       onDropCell={onDropCell}
                       onCellClick={onCellClick}
-                      onMoveTap={onMoveTap}
-                      onUnpin={onUnpin}
+                      onTogglePin={onTogglePin}
+                      onTouchDragMove={onTouchDragMove}
+                      onTouchDragEnd={onTouchDragEnd}
                       onPin={onPin}
                     />
                   </div>
@@ -361,7 +385,8 @@ export default function WeekGrid({ locale, state, slots, update, onSelect }: {
 const WeekCell = memo(function WeekCell({
   locale, day, meal, slot, slots, fixed, persons, isTarget, highlight, sourceKey,
   onSelect, onDragStartCard, onDragEndCard, onDragEnterCell,
-  onDragLeaveCell, onDropCell, onCellClick, onMoveTap, onUnpin, onPin,
+  onDragLeaveCell, onDropCell, onCellClick, onTogglePin,
+  onTouchDragMove, onTouchDragEnd, onPin,
 }: {
   locale: Locale; day: number; meal: MealType;
   slot: PlanSlot | undefined; slots: PlanSlot[];
@@ -376,15 +401,29 @@ const WeekCell = memo(function WeekCell({
     relatedInsideCell: boolean, relatedInsideGrid: boolean) => void;
   onDropCell: (day: number, meal: MealType) => void;
   onCellClick: (day: number, meal: MealType) => void;
-  onMoveTap: (move: PendingMove, leftover: boolean) => void;
-  onUnpin: (day: number, meal: MealType, personIds: string[]) => void;
+  onTogglePin: (day: number, meal: MealType, personIds: string[]) => void;
+  onTouchDragMove: (x: number, y: number) => void;
+  onTouchDragEnd: () => void;
   onPin: (day: number, meal: MealType) => void;
 }) {
   const variants = slot ? slotVariants(slot, persons) : [];
   const present = presentPersons(persons, day, meal);
+  // CR39 touch drag: press-and-hold a card (350ms, finger still),
+  // then drag horizontally (touch-action pan-y keeps vertical
+  // scrolling native). A quick swipe still scrolls the grid.
+  const pressRef = useRef<{
+    timer: ReturnType<typeof setTimeout>; x: number; y: number;
+    move: PendingMove; active: boolean;
+  } | null>(null);
+  const suppressClickRef = useRef(0);
+  const cancelPress = () => {
+    if (pressRef.current) clearTimeout(pressRef.current.timer);
+    pressRef.current = null;
+  };
   return (
     <div
       data-testid={`grid-cell-${meal}-${day}`}
+      data-grid-cell={`${meal}-${day}`}
       data-dragover={highlight ?? undefined}
       className={`rounded-2xl p-2 ${
         highlight === "invalid"
@@ -463,14 +502,60 @@ const WeekCell = memo(function WeekCell({
                 draggable={movable}
                 onDragStart={() => movable && onDragStartCard(move)}
                 onDragEnd={onDragEndCard}
-                className={`rounded-xl px-2.5 py-2 ring-1 ${
+                onPointerDown={(e) => {
+                  if (!movable || e.pointerType === "mouse") return;
+                  if ((e.target as Element).closest("[data-lock-button]")) return;
+                  cancelPress();
+                  const timer = setTimeout(() => {
+                    if (!pressRef.current) return;
+                    pressRef.current.active = true;
+                    navigator.vibrate?.(10);
+                    onDragStartCard(move);
+                  }, 350);
+                  pressRef.current = {
+                    timer, x: e.clientX, y: e.clientY, move, active: false,
+                  };
+                }}
+                onPointerMove={(e) => {
+                  const press = pressRef.current;
+                  if (!press) return;
+                  if (!press.active) {
+                    if (Math.hypot(e.clientX - press.x, e.clientY - press.y) > 12) {
+                      cancelPress(); // it is a scroll, not a drag
+                    }
+                    return;
+                  }
+                  e.preventDefault();
+                  onTouchDragMove(e.clientX, e.clientY);
+                }}
+                onPointerUp={() => {
+                  const wasActive = pressRef.current?.active;
+                  cancelPress();
+                  if (wasActive) {
+                    suppressClickRef.current = Date.now();
+                    onTouchDragEnd();
+                  }
+                }}
+                onPointerCancel={() => {
+                  const wasActive = pressRef.current?.active;
+                  cancelPress();
+                  if (wasActive) onDragEndCard();
+                }}
+                onContextMenu={(e) => { if (movable) e.preventDefault(); }}
+                className={`select-none rounded-xl px-2.5 pb-1 pt-2 [touch-action:pan-y] ${
                   isSource
                     ? "bg-parchment/40 opacity-50 ring-2 ring-dashed ring-terracotta"
-                    : variant.leftover
-                      ? "bg-olive/10 ring-olive/40"
-                      : "bg-parchment/80 ring-sand"}`}>
-                <button className="block min-h-11 w-full text-left"
-                  onClick={(e) => { e.stopPropagation(); onSelect(slot); }}>
+                    : variant.manual
+                      ? "bg-parchment ring-2 ring-terracotta"
+                      : variant.leftover
+                        ? "bg-olive/10 ring-1 ring-olive/40"
+                        : "bg-parchment/80 ring-1 ring-sand"}`}>
+                <button className="block w-full text-left"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    if (Date.now() - suppressClickRef.current < 400) return;
+                    onSelect(slot);
+                  }}>
                   <span className="block text-[11px] font-bold uppercase tracking-wide text-deepgreen">
                     {eaters}
                   </span>
@@ -515,26 +600,13 @@ const WeekCell = memo(function WeekCell({
                     )}
                   </span>
                 </button>
-                <div className="mt-1 flex flex-wrap gap-1.5">
-                  {meal !== "breakfast" && (
-                    <button className="chip min-h-11 px-3 text-sm"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onMoveTap(move, Boolean(variant.leftover));
-                      }}>
-                      ⇄ {t(locale, "week.moveTo")}
-                    </button>
-                  )}
-                  {variant.manual && (
-                    <button className="chip min-h-11 px-3 text-sm"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onUnpin(day, meal, variant.personIds);
-                      }}>
-                      {t(locale, "pin.unpin")}
-                    </button>
-                  )}
-                </div>
+                {meal !== "breakfast" && !variant.leftover && (
+                  <div className="flex justify-center">
+                    <LockButton locale={locale} locked={Boolean(variant.manual)}
+                      dish={recipe?.names[locale] ?? ""}
+                      onToggle={() => onTogglePin(day, meal, variant.personIds)} />
+                  </div>
+                )}
               </article>
             );
           })}
@@ -549,6 +621,35 @@ const WeekCell = memo(function WeekCell({
     </div>
   );
 });
+
+/** CR39 — small centred lock at the card bottom: 44px tap target,
+ *  36px visual circle. Locked = filled terracotta, closed shackle. */
+export function LockButton({ locale, locked, dish, onToggle }: {
+  locale: Locale; locked: boolean; dish: string; onToggle: () => void;
+}) {
+  const label = t(locale, locked ? "pin.unlock" : "pin.lock", { dish });
+  return (
+    <button type="button" data-lock-button data-locked={locked || undefined}
+      aria-pressed={locked} aria-label={label} title={label}
+      className="grid h-11 w-11 place-items-center"
+      onPointerDown={(e) => e.stopPropagation()}
+      onClick={(e) => { e.stopPropagation(); onToggle(); }}>
+      <span className={`grid h-9 w-9 place-items-center rounded-full ring-1 ${
+        locked
+          ? "bg-terracotta text-white ring-terracotta"
+          : "bg-white/70 text-ink/45 ring-sand"}`}>
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none"
+          stroke="currentColor" strokeWidth="2.2" strokeLinecap="round"
+          aria-hidden="true">
+          <rect x="5" y="11" width="14" height="9" rx="2" fill="currentColor" stroke="none" />
+          {locked
+            ? <path d="M8 11V8a4 4 0 0 1 8 0v3" />
+            : <path d="M8 11V8a4 4 0 0 1 7.8-1.3" />}
+        </svg>
+      </span>
+    </button>
+  );
+}
 
 function PinDishDialog({ locale, state, slots, day, meal, onCancel, onDone }: {
   locale: Locale; state: HouseholdState; slots: PlanSlot[];

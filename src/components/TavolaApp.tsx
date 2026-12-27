@@ -9,7 +9,7 @@ import {
   expandPresence, generatePlan, normalizePerson, objectiveAvailable,
   planNeedsRepair, planNeedsVariantMigration, repairLeftovers,
   planTotals, presencePattern, presentPersons, servingsFor, sharedBaseIngredients,
-  recipeById, setCustomRecipes, setExtraRecipes, slotVariants, variantServings,
+  recipeById, setCustomRecipes, setExtraRecipes, slotVariants, toggleVariantPin, variantServings,
   type BreakfastPreset, type Diet, type FixedItem, type FixedMeal,
   type FixedMealPreset, type InventoryItem, type Locale, type MealType, type Objective,
   type MealVariant, type Person, type PlanSlot, type RecipeSourceMode, type ShoppingItem,
@@ -30,7 +30,7 @@ import { SHOP_URLS } from "@/lib/retailers";
 import { translateUnmappedIngredient } from "@/lib/themealdb";
 import { customRecipesToRecipes } from "@/lib/custom-recipes";
 import RecipesTab from "./RecipesTab";
-import WeekGrid from "./WeekGrid";
+import WeekGrid, { LockButton } from "./WeekGrid";
 import type { WeatherResult } from "@/lib/weather";
 import {
   DEPARTMENTS, buildGroceryPlan,
@@ -415,8 +415,11 @@ export default function TavolaApp({ locale, authConfigured }: { locale: Locale; 
                   const sharedBase = sharedBaseIngredients(slot, state.persons);
                   const distinct = new Set(variants.map((v) => v.recipeId)).size;
                   return (
-                    <button key={slot.meal} onClick={() => setSelected(slot)}
-                      className="mt-2 block w-full rounded-2xl bg-parchment/70 p-3 text-left transition hover:bg-parchment">
+                    <div key={slot.meal}
+                      className={`mt-2 rounded-2xl bg-parchment/70 p-3 pb-1 ${
+                        variants.some((v) => v.manual) ? "ring-2 ring-terracotta" : ""}`}>
+                    <button onClick={() => setSelected(slot)}
+                      className="block w-full text-left">
                       <span className="text-[11px] font-bold uppercase tracking-wide text-olive">
                         {t(locale, `meal.${slot.meal}` as DictKey)}
                         {slot.fixedMealId || slot.fixedBreakfast ? ` · ${t(locale, "fixed.badge")}` : slot.locked ? " 🔒" : ""}{slot.leftover && !slot.fixedMealId ? ` · ${t(locale, "meal.leftover")}` : ""}
@@ -448,6 +451,9 @@ export default function TavolaApp({ locale, authConfigured }: { locale: Locale; 
                                 {recipe?.source === "custom" && (
                                   <span className="ml-1 rounded-full bg-terracotta/15 px-1.5 py-0.5 text-[10px] font-bold text-terracotta">{t(locale, "recipes.sourceCustom")}</span>
                                 )}
+                                {variant.manual && (
+                                  <span className="ml-1 rounded-full bg-terracotta px-1.5 py-0.5 text-[10px] font-bold text-white">{t(locale, "pin.manual")}</span>
+                                )}
                                 {variant.leftover ? ` · ${leftoverLabel(locale, variant)}` : ""}
                               </span>
                             );
@@ -465,6 +471,29 @@ export default function TavolaApp({ locale, authConfigured }: { locale: Locale; 
                         </span>
                       )}
                     </button>
+                    {slot.meal !== "breakfast" && !fixed && !slot.skipped && (
+                      <div className="flex items-center justify-center gap-1">
+                        {variants.filter((v) => !v.leftover).map((variant) => (
+                          <span key={variant.personIds.join("-")}
+                            className="flex items-center">
+                            {variants.length > 1 && (
+                              <span className="text-[11px] font-bold text-deepgreen">
+                                {variantNames(variant, state.persons)}
+                              </span>
+                            )}
+                            <LockButton locale={locale}
+                              locked={Boolean(variant.manual)}
+                              dish={recipeById(variant.recipeId)?.names[locale] ?? ""}
+                              onToggle={() => update((st) => ({
+                                ...st, accepted: false,
+                                slots: toggleVariantPin(
+                                  st.slots, slot.day, slot.meal, variant.personIds),
+                              }))} />
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                    </div>
                   );
                 })}
               </div>
