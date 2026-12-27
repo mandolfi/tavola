@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import type { Locale } from "@/lib/core";
 import { t } from "@/lib/i18n";
 import { authClient } from "@/lib/auth/client";
+import { rememberLocale } from "./LanguageSwitcher";
 
 export default function AuthForm({
   locale, mode, authConfigured,
@@ -18,6 +19,7 @@ export default function AuthForm({
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
+    rememberLocale(locale);
     if (!authConfigured) {
       localStorage.setItem("tavola-demo-user", email || "demo@tavola.local");
       router.push(`/${locale}/app`);
@@ -37,6 +39,7 @@ export default function AuthForm({
   }
 
   async function google() {
+    rememberLocale(locale);
     if (!authConfigured) {
       localStorage.setItem("tavola-demo-user", "demo@tavola.local");
       router.push(`/${locale}/app`);

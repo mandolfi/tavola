@@ -1,6 +1,7 @@
 import Link from "next/link";
 import type { Locale } from "@/lib/core";
 import { t } from "@/lib/i18n";
+import LanguageSwitcher from "./LanguageSwitcher";
 
 export default function Header({ locale, path = "" }: { locale: Locale; path?: string }) {
   return (
@@ -20,14 +21,7 @@ export default function Header({ locale, path = "" }: { locale: Locale; path?: s
           <a href={`/${locale}#faq`}>{t(locale, "nav.faq")}</a>
         </nav>
         <div className="flex items-center gap-2">
-          <div className="flex rounded-full bg-white/70 p-1 text-xs font-bold ring-1 ring-sand" aria-label="Language">
-            {(["en", "it", "de"] as Locale[]).map((l) => (
-              <Link key={l} href={`/${l}${path}`}
-                className={`rounded-full px-2.5 py-1 ${l === locale ? "bg-terracotta text-white" : "text-deepgreen"}`}>
-                {l.toUpperCase()}
-              </Link>
-            ))}
-          </div>
+          <LanguageSwitcher locale={locale} path={path} />
           <Link href={`/${locale}/login`} className="hidden font-semibold text-deepgreen sm:block">{t(locale, "nav.login")}</Link>
           <Link href={`/${locale}/signup`} className="btn-primary !px-4 !py-2 text-sm">{t(locale, "nav.signup")}</Link>
         </div>

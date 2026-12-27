@@ -79,3 +79,14 @@ connected GitHub/Vercel access once these exist.
 
 Photos: Unsplash (free licence), served from the Unsplash CDN, source slugs
 in `src/lib/images.ts`.
+
+
+## TheMealDB recipes
+
+Real recipes come from [TheMealDB](https://www.themealdb.com) via
+`/api/recipes/themealdb` (12h server cache, timeout, local-catalogue
+fallback). `THEMEALDB_API_KEY` defaults to the public test key `1`
+(development/education); **a public release needs a supporter key**.
+External recipes are never marked kid-friendly, names/instructions stay
+in the original language, minutes/kcal are declared estimates, and every
+recipe links back to its source.
