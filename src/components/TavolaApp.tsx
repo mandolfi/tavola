@@ -201,7 +201,7 @@ export default function TavolaApp({ locale, authConfigured }: { locale: Locale; 
   if (!state) return <main className="p-10 text-center">{t(locale, "common.loading")}</main>;
 
   const totals = planTotals(slots, state.persons, state.inventory, state.fixedMeals);
-  const coverage = inventoryCoverage(slots, state.persons, state.inventory, state.fixedMeals);
+  const coverage = inventoryCoverage(slots, state.persons, state.inventory, state.fixedMeals, new Date(), state.settings.recipeSource);
   const covNames = (items: { ingredientId: string; name: string }[]) =>
     items.map((x) => ingredientById.get(x.ingredientId)?.names[locale] ?? x.name).join(", ");
 
@@ -375,8 +375,11 @@ export default function TavolaApp({ locale, authConfigured }: { locale: Locale; 
                   total: coverage.entriesTotal, urgentUsed: coverage.urgentUsed,
                   urgentTotal: coverage.urgentTotal,
                 })}</li>
-                {coverage.toUseNow.length > 0 && (
-                  <li>{t(locale, "week.toUseNow", { items: covNames(coverage.toUseNow) })}</li>
+                {coverage.toUseNow.filter((x) => x.reason === "noRecipe").length > 0 && (
+                  <li>{t(locale, "week.toUseNowNoRecipe", { items: covNames(coverage.toUseNow.filter((x) => x.reason === "noRecipe")) })}</li>
+                )}
+                {coverage.toUseNow.filter((x) => x.reason === "notChosen").length > 0 && (
+                  <li>{t(locale, "week.toUseNowNotChosen", { items: covNames(coverage.toUseNow.filter((x) => x.reason === "notChosen")) })}</li>
                 )}
                 {coverage.toCheck.length > 0 && (
                   <li>{t(locale, "week.toCheck", { items: covNames(coverage.toCheck) })}</li>
@@ -672,6 +675,7 @@ function MealDetail({ locale, slot, state, onClose, patchSlot }: {
                   basis: t(locale, recipe.quantityBasis === "themealdb-4-servings-assumption"
                     ? "recipe.basisMealDb"
                     : recipe.quantityBasis === "custom-servings" ? "recipes.basisCustom"
+                    : recipe.quantityBasis === "custom-assumed-qty" ? "recipes.basisAssumedQty"
                     : recipe.quantityBasis === "custom-assumed-4" ? "recipes.basisCustomAssumed"
                     : "recipe.basisLocal"),
                 })}
@@ -1713,7 +1717,7 @@ function ShoppingTab({ locale, state, slots, update, goWeek }: {
       .map((i) => `- ${itemLabel(i)}${i.packs != null ? ` × ${i.packs}` : ""}`),
   ]).join("\n");
 
-  const coverage = inventoryCoverage(slots, state.persons, state.inventory, state.fixedMeals);
+  const coverage = inventoryCoverage(slots, state.persons, state.inventory, state.fixedMeals, new Date(), state.settings.recipeSource);
   const staples = stapleNeeds(slots, state.persons, state.fixedMeals);
   const superTotal = grocery.summary.supermarket + grocery.summary.bought;
   return (

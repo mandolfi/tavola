@@ -635,7 +635,7 @@ function daysUntil(dateIso: string, today: Date): number {
 export const STAPLE_IDS = new Set([
   "spaghetti", "penne", "rice", "flour", "sugar", "garlic", "onion",
   "butter", "olive_oil", "breadcrumbs", "soy_sauce", "mustard",
-  "curry_paste", "honey", "coffee", "tea",
+  "curry_paste", "honey", "coffee", "tea", "salt", "black_pepper",
 ]);
 
 export type InventoryTag = "expiredCheck" | "useSoon" | "useThisWeek" | "staple" | "normal";
@@ -651,6 +651,15 @@ export function inventoryTag(item: InventoryItem, today = new Date()): Inventory
   if (days <= 7) return "useThisWeek";
   return "normal";
 }
+
+/** CR40 substitute families: cold cuts / sliced cheese at home cover
+ *  the generic recipe ingredient (prosciutto crudo or mortadella cover
+ *  "prosciutto" in a recipe; provolone covers sliced cheese). Declared
+ *  in UI via the lot name, never silently renamed. */
+export const SUBSTITUTE_FAMILY: Record<string, string> = {
+  prosciutto: "ham", mortadella: "ham", fleischwurst: "ham",
+  salami: "ham", provolone: "gouda", emmental: "gouda", edam: "gouda",
+};
 
 export interface StockLot {
   itemId: string;
@@ -674,8 +683,9 @@ export function stockLots(
   const lots: StockLot[] = [];
   const unmapped: InventoryItem[] = [];
   for (const item of inventory) {
-    const id = item.ingredientId && ingredientById.has(item.ingredientId)
-      ? item.ingredientId
+    const rawId = item.ingredientId ?? recipeIdForInventoryName(item.name);
+    const id = rawId && ingredientById.has(rawId) ? rawId
+      : rawId ? SUBSTITUTE_FAMILY[rawId] ?? recipeIdForInventoryName(item.name)
       : recipeIdForInventoryName(item.name);
     const def = id ? ingredientById.get(id) : undefined;
     if (!id || !def) { unmapped.push(item); continue; }
@@ -734,7 +744,8 @@ export interface InventoryCoverage {
   urgentTotal: number;   // expiring within 7 days (or expired)
   urgentUsed: number;
   /** Urgent entries the plan does not use: "da usare subito". */
-  toUseNow: { itemId: string; ingredientId: string; name: string; tag: InventoryTag; expiresOn: string }[];
+  toUseNow: { itemId: string; ingredientId: string; name: string; tag: InventoryTag; expiresOn: string;
+    reason: "noRecipe" | "notChosen" }[];
   /** Recently expired perishables: "da controllare" before use. */
   toCheck: { itemId: string; ingredientId: string; name: string; expiresOn: string }[];
   /** Entries still untouched after the week: "still to use". */
@@ -751,6 +762,7 @@ export interface InventoryCoverage {
 export function inventoryCoverage(
   slots: PlanSlot[], persons: Person[], inventory: InventoryItem[],
   fixedMeals: FixedMeal[] = [], today = new Date(),
+  recipeSource: RecipeSourceMode = "both",
 ): InventoryCoverage {
   const needed = computeNeeds(slots, persons, fixedMeals);
   const { lots } = stockLots(inventory, today);
@@ -802,7 +814,15 @@ export function inventoryCoverage(
     entriesExhausted: lots.filter((l) => l.remaining <= 1e-9).length,
     urgentTotal: urgent.length,
     urgentUsed: urgent.filter(used).length,
-    toUseNow: urgent.filter((l) => !used(l) && l.tag !== "expiredCheck").map(brief),
+    toUseNow: urgent.filter((l) => !used(l) && l.tag !== "expiredCheck").map((l) => ({
+      ...brief(l),
+      // CR40: an urgent item not in the plan must say why, truthfully:
+      // no dish in the pool contains it, or dishes exist but the week's
+      // constraints (diets, frequency, fixed meals) kept it out.
+      reason: allRecipes().some((r) => recipeInSourceMode(r, recipeSource)
+        && r.ingredients.some((i) => i.id === l.ingredientId))
+        ? "notChosen" as const : "noRecipe" as const,
+    })),
     toCheck: lots.filter((l) => l.tag === "expiredCheck").map(brief),
     stillToUse: lots.filter((l) => !used(l) && l.days > 7).map(brief),
     duplicateBuys, topUps, shoppingItems,
@@ -935,9 +955,12 @@ export function generatePlan(input: GenerateInput): PlanSlot[] {
         uncoveredImp += imp * (left / need);
       }
       if (!impTotal) return 0;
-      return 12 * (coveredScore / impTotal)
-        - 10 * (uncoveredImp / impTotal)
-        + Math.min(6, exhaustBonus);
+      // CR40: scaled so home stock beats frequency/sharing/meat
+      // nudges (each <= ~18): a dish built from expiring home
+      // ingredients must win over a marginally more varied one.
+      return 26 * (coveredScore / impTotal)
+        - 16 * (uncoveredImp / impTotal)
+        + Math.min(10, exhaustBonus);
     };
     // CR25 family rules tracked per group / week.
     const groupPastaSlots = new Map<string, number>();
@@ -1150,7 +1173,7 @@ export function generatePlan(input: GenerateInput): PlanSlot[] {
             let score = inventoryScore(r, groupServings(group), day)
               * (settings.objective === "zeroWaste" ? 1.7 : 1)
               + rand() * 2.4 + affinityFor(gk, r.id);
-            if (avoid.has(r.id)) score -= 20; // cooked last week
+            if (avoid.has(r.id)) score -= 70; // cooked last week (CR40 scale)
             // CR26: the household book is the primary pool.
             if (r.source === "custom") {
               score += 18;
@@ -1161,7 +1184,7 @@ export function generatePlan(input: GenerateInput): PlanSlot[] {
               if (meta.frequencyTime === "w"
                 && (groupDishSlots.get(gk)?.get(r.id) ?? 0) >= meta.frequencyNum) score -= 80;
               if (meta.frequencyTime !== "w" && avoid.has(r.id)) score -= 90;
-              if (meta.noIngredients) score -= 3; // plannable, declared
+              if (meta.noIngredients) score -= 14; // CR40: blind to home stock
               if (meta.quick && meal === "lunch") score += 4;
               // Sourced time/kcal from the book only (CR24/CR26).
               if (settings.objective === "quick" && r.minutes != null) {
@@ -1370,7 +1393,7 @@ export function generatePlan(input: GenerateInput): PlanSlot[] {
     for (const lot of lots) {
       if (lot.days <= 7 && !STAPLE_IDS.has(lot.ingredientId)
         && lot.remaining >= lot.qty - 1e-9) {
-        totalScore -= settings.objective === "zeroWaste" ? 30 : 12;
+        totalScore -= settings.objective === "zeroWaste" ? 45 : 22;
       }
     }
     // CR24: budget cannot pressure the plan without real retailer prices.

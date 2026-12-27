@@ -33,7 +33,7 @@ export interface Recipe {
   protein: number | null;
   mainProtein: string;
   cuisine: string;
-  ingredients: { id: string; qty: number }[];
+  ingredients: { id: string; qty: number; assumed?: boolean }[];
   steps: Record<Locale, string[]>;
   leftover: boolean;
   kidFriendly: boolean;
@@ -60,7 +60,7 @@ export interface Recipe {
   extraTags?: string[];
   /** How per-serving quantities were derived; UI must declare assumptions. */
   quantityBasis?: "local-assumption" | "themealdb-4-servings-assumption"
-    | "custom-servings" | "custom-assumed-4";
+    | "custom-servings" | "custom-assumed-4" | "custom-assumed-qty";
   /** Sandwich/burger-style dish: lunch material, penalised at dinner. */
   fastFood?: boolean;
 }
@@ -140,6 +140,7 @@ export const INGREDIENTS: IngredientDef[] = [
   ing('lemon', 'Lemon', 'Limone', 'Zitrone', 'pc', 1, 0.59, 'produce'),
   ing('apple', 'Apples', 'Mele', 'Äpfel', 'pc', 6, 2.99, 'produce'),
   ing('banana', 'Bananas', 'Banane', 'Bananen', 'pc', 5, 1.99, 'produce'),
+  ing('mandarin', 'Mandarins', 'Mandarini', 'Mandarinen', 'g', 750, 2.49, 'produce'),
   ing('strawberries', 'Strawberries', 'Fragole', 'Erdbeeren', 'g', 500, 2.99, 'produce'),
   ing('mushroom', 'Mushrooms', 'Funghi champignon', 'Champignons', 'g', 400, 1.79, 'produce'),
   ing('broccoli', 'Broccoli', 'Broccoli', 'Brokkoli', 'g', 500, 1.49, 'produce'),
@@ -150,6 +151,14 @@ export const INGREDIENTS: IngredientDef[] = [
   ing('ginger', 'Fresh ginger', 'Zenzero fresco', 'Frischer Ingwer', 'g', 100, 0.99, 'produce'),
   ing('olives', 'Olives', 'Olive', 'Oliven', 'g', 340, 1.49, 'produce'),
   ing('sauerkraut', 'Sauerkraut', 'Crauti', 'Sauerkraut', 'g', 500, 0.99, 'produce'),
+  ing('celery', 'Celery', 'Sedano', 'Sellerie', 'pc', 1, 1.19, 'produce'),
+  ing('leek', 'Leek', 'Porro', 'Lauch', 'pc', 1, 0.99, 'produce'),
+  ing('rocket', 'Rocket', 'Rucola', 'Rucola', 'g', 125, 1.49, 'produce'),
+  ing('chili_pepper', 'Chili peppers', 'Peperoncino fresco', 'Chilischoten', 'pc', 3, 1.29, 'produce'),
+  ing('anchovies', 'Anchovies', 'Acciughe', 'Sardellen', 'g', 50, 1.99, 'meatFish', ['fish'], ['fish', 'animal']),
+  ing('capers', 'Capers', 'Capperi', 'Kapern', 'g', 100, 1.49, 'pantry'),
+  ing('salt', 'Salt', 'Sale', 'Salz', 'g', 500, 0.49, 'pantry'),
+  ing('black_pepper', 'Black pepper', 'Pepe nero', 'Schwarzer Pfeffer', 'g', 50, 1.99, 'pantry'),
   // ---- Bakery ----
   ing('wholegrain_bread', 'Wholegrain bread', 'Pane integrale', 'Vollkornbrot', 'g', 500, 1.89, 'bakery', ['gluten'], ['gluten']),
   ing('toast_bread', 'Toast bread', 'Pan bauletto', 'Toastbrot', 'g', 500, 1.19, 'bakery', ['gluten'], ['gluten']),

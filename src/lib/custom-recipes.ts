@@ -480,23 +480,94 @@ const SYNONYMS: Record<string, string> = {
   biscotti: "biscuits", kekse: "biscuits",
   merendina: "snack_cake", merendine: "snack_cake",
   "pizza surgelata": "frozen_pizza", tiefkuhlpizza: "frozen_pizza",
+  // CR40: frequent household-book names (generic Italian cooking terms).
+  sale: "salt", "sale fino": "salt", "sale grosso": "salt", salz: "salt",
+  pepe: "black_pepper", "pepe nero": "black_pepper", pfeffer: "black_pepper",
+  sedano: "celery", sellerie: "celery", porro: "leek", porri: "leek", lauch: "leek",
+  rucola: "rocket", peperoncino: "chili_pepper", "peperoncino fresco": "chili_pepper",
+  acciughe: "anchovies", alici: "anchovies", sardellen: "anchovies",
+  capperi: "capers", kapern: "capers",
+  scamorza: "mozzarella", provola: "mozzarella", "mozzarella di bufala": "mozzarella",
+  grana: "parmesan", "grana padano": "parmesan", pecorino: "parmesan",
+  pisellini: "frozen_peas", "piselli surgelati": "frozen_peas",
+  "pomodorini": "tomato", "pomodori ciliegino": "tomato", "pomodori datterini": "tomato",
+  "cipolla rossa": "onion", "cipolla bianca": "onion", scalogno: "onion",
+  "aglio fresco": "garlic", "spicchio d'aglio": "garlic",
+  "carne di manzo": "ground_beef", "macinato di manzo": "ground_beef",
+  "macinato misto": "ground_beef", vitello: "ground_beef",
+  "salsicce": "pork_sausage", "prosciutto cotto": "ham", "prosciutto crudo": "ham",
+  mortadella: "ham", provolone: "gouda", mandarini: "mandarin",
+  mandarino: "mandarin", clementine: "mandarin",
+  "filetto di salmone": "salmon_fillet", "filetti di merluzzo": "cod_fillet",
+  "tonno sott'olio": "tuna_canned", "tonno al naturale": "tuna_canned",
+  "latte intero": "milk", "latte parzialmente scremato": "milk",
+  "yogurt greco": "yogurt_greek", skyr: "yogurt_greek",
+  "panna da cucina": "cream", "panna fresca": "cream",
+  "farina 00": "flour", "farina di grano tenero": "flour",
+  "olio extravergine": "olive_oil", "olio extravergine d'oliva": "olive_oil",
+  "olio evo": "olive_oil", evo: "olive_oil",
+  "prezzemolo fresco": "parsley", "basilico fresco": "basil",
+  "funghi champignon": "mushroom", "funghi porcini": "mushroom",
+  "verdure miste": "zucchini", "mix di verdure": "zucchini",
+  "pane grattugiato": "breadcrumbs", "fette biscottate": "toast_bread",
+  "pasta sfoglia": "pizza_dough", "impasto per pizza": "pizza_dough",
+  "fagioli borlotti": "kidney_beans", "fagioli cannellini": "kidney_beans",
+  "lenticchie rosse": "lentils_red", "ceci in scatola": "chickpeas",
+  "succo di limone": "lemon", "scorza di limone": "lemon",
 };
 
+const ADJECTIVES = new Set([
+  "fresco", "fresca", "freschi", "fresche", "secco", "secca", "secchi",
+  "fino", "fine", "grosso", "grossa", "grattugiato", "grattugiata",
+  "tritato", "tritata", "affettato", "affettata", "a", "fette", "cubetti",
+  "bio", "dop", "igp", "qb", "q", "b", "quanto", "basta", "circa",
+  "surgelato", "surgelata", "surgelati", "surgelate", "congelato",
+  "in", "scatola", "sott'olio", "al", "naturale", "di", "del", "della",
+  "frisch", "frische", "getrocknet", "gerieben", "fein", "grob",
+]);
+/** Light Italian stemming: plural/feminine endings collapse
+ *  (pomodori/pomodoro -> pomodor, zucchine/zucchina -> zucchin). */
+const stem = (w: string) => w.length > 4 ? w.replace(/(i|e|a|o)$/, "") : w;
+const stemPhrase = (s: string) => s.split(/\s+/).filter(Boolean).map(stem).join(" ");
+
 function mapIngredientName(rawName: string): string | null {
-  const q = norm(rawName).replace(/\([^)]*\)/g, "").trim();
-  if (!q) return null;
-  if (SYNONYMS[q]) return SYNONYMS[q];
-  for (const def of INGREDIENTS) {
-    if (Object.values(def.names).some((n) => norm(n) === q)) return def.id;
-  }
-  // Longest synonym contained in the text ("petto di pollo a fette").
-  let best: string | null = null, bestLen = 0;
-  for (const [syn, id] of Object.entries(SYNONYMS)) {
-    if (syn.length > bestLen && new RegExp(`(^|\\s)${syn.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(\\s|$)`).test(q)) {
-      best = id; bestLen = syn.length;
+  const full = norm(rawName);
+  // Parenthetical counts too: "scamorza (provola)".
+  const variants = [full.replace(/\([^)]*\)/g, " "),
+    ...[...full.matchAll(/\(([^)]*)\)/g)].map((m) => m[1])];
+  for (const variant of variants) {
+    const q = variant.replace(/[^a-z0-9'\s]/g, " ").replace(/\s+/g, " ").trim();
+    if (!q) continue;
+    if (SYNONYMS[q]) return SYNONYMS[q];
+    for (const def of INGREDIENTS) {
+      if (Object.values(def.names).some((n) => norm(n) === q)) return def.id;
+    }
+    const words = q.split(" ").filter((w) => !ADJECTIVES.has(w));
+    const cleaned = words.join(" ");
+    if (cleaned && SYNONYMS[cleaned]) return SYNONYMS[cleaned];
+    // Longest synonym/catalogue name contained, stemmed both sides so
+    // plurals and preparations match ("petti di pollo a fette").
+    const hay = ` ${stemPhrase(cleaned || q)} `;
+    let best: string | null = null, bestLen = 0;
+    const consider = (phrase: string, id: string) => {
+      const needle = stemPhrase(phrase);
+      if (needle.length > bestLen && hay.includes(` ${needle} `)) {
+        best = id; bestLen = needle.length;
+      }
+    };
+    for (const [syn, id] of Object.entries(SYNONYMS)) consider(syn, id);
+    for (const def of INGREDIENTS) {
+      for (const n of Object.values(def.names)) consider(norm(n), def.id);
+    }
+    if (best) return best;
+    // Single-word stem equality ("carota" ~ "carote").
+    if (words.length === 1) {
+      for (const [syn, id] of Object.entries(SYNONYMS)) {
+        if (stem(syn) === stem(words[0])) return id;
+      }
     }
   }
-  return best;
+  return null;
 }
 
 export interface ParsedIngredientLine {
@@ -511,8 +582,9 @@ export interface ParsedIngredientLine {
  *  spicchio/fetta/foglia = 1 piece where the catalogue counts pieces. */
 export function parseIngredientLine(line: string, servings: number): ParsedIngredientLine {
   const raw = line.trim();
-  const text = norm(raw);
-  const qtyMatch = text.match(/(\d+(?:[.,]\d+)?(?:\s*\/\s*\d+)?)\s*(kg|g|ml|l|cucchiai|cucchiaio|cucchiaini|cucchiaino|tbsp|tsp|spicchi|spicchio|fette|fetta|foglie|foglia|ciuffo|mazzetto|rametti|rametto|pizzico|q\.b\.)?\b/);
+  const text = norm(raw).replace(/½/g, " 1/2").replace(/¼/g, " 1/4")
+    .replace(/¾/g, " 3/4").replace(/\bqb\b/g, "q.b.");
+  const qtyMatch = text.match(/(\d+(?:[.,]\d+)?(?:\s*\/\s*\d+)?)\s*(kg|g|ml|l|cucchiai|cucchiaio|cucchiaini|cucchiaino|tbsp|tsp|spicchi|spicchio|fette|fetta|foglie|foglia|ciuffo|mazzetto|rametti|rametto|pizzico|costa|coste|mazzo|confezione|confezioni|scatola|scatole|vasetto|bustina|q\.b\.)?\b/);
   let qty: number | null = null;
   let unitWord = "";
   let namePart = text;
@@ -543,6 +615,10 @@ export function parseIngredientLine(line: string, servings: number): ParsedIngre
   } else if (["spicchio", "spicchi", "fetta", "fette", "foglia", "foglie",
     "ciuffo", "mazzetto", "rametto", "rametti"].includes(unitWord)) {
     converted = def.unit === "pc" ? per : null;
+  } else if (["costa", "coste", "mazzo"].includes(unitWord)) {
+    converted = def.unit === "pc" ? per : null;
+  } else if (["confezione", "confezioni", "scatola", "scatole", "vasetto", "bustina"].includes(unitWord)) {
+    converted = def.packSize * per;
   } else if (unitWord === "pizzico" || unitWord === "q.b.") converted = null;
   else converted = per; // bare count in catalogue unit
   return {
@@ -563,14 +639,29 @@ export function splitIngredientText(text: string): string[] {
 export function customRecipeToRecipe(cr: CustomRecipe): Recipe {
   const servings = cr.servings ?? 4;
   const lines = splitIngredientText(cr.ingredientsText);
-  const ingredients: { id: string; qty: number }[] = [];
+  const ingredients: { id: string; qty: number; assumed?: boolean }[] = [];
   const unmapped: string[] = [];
+  let assumedQty = false;
   for (const line of lines) {
     const parsed = parseIngredientLine(line, servings);
-    if (parsed.ingredientId && parsed.qtyPerServing !== null) {
+    if (parsed.ingredientId) {
+      // CR40: a mapped ingredient without a declared quantity still
+      // counts against home stock, with a DECLARED planning assumption
+      // per serving (never presented as sourced): a pinch of salt/oil,
+      // half a piece, a small handful otherwise. Dropping it (the old
+      // behaviour) made the plan blind to what is at home.
+      const def = ingredientById.get(parsed.ingredientId)!;
+      const qty = parsed.qtyPerServing ?? (def.unit === "pc" ? 0.5
+        : def.unit === "ml" ? 10 : 30);
+      if (parsed.qtyPerServing === null) assumedQty = true;
       const twin = ingredients.find((i) => i.id === parsed.ingredientId);
-      if (twin) twin.qty = Math.round((twin.qty + parsed.qtyPerServing) * 10) / 10;
-      else ingredients.push({ id: parsed.ingredientId, qty: parsed.qtyPerServing });
+      if (twin) {
+        twin.qty = Math.round((twin.qty + qty) * 10) / 10;
+        if (parsed.qtyPerServing === null) twin.assumed = true;
+      } else {
+        ingredients.push({ id: parsed.ingredientId, qty,
+          ...(parsed.qtyPerServing === null ? { assumed: true } : {}) });
+      }
     } else {
       unmapped.push(line);
     }
@@ -599,7 +690,8 @@ export function customRecipeToRecipe(cr: CustomRecipe): Recipe {
     sourceUrl: cr.url || undefined,
     unmappedIngredients: unmapped,
     extraTags: [...extraTags],
-    quantityBasis: cr.servings ? "custom-servings" : "custom-assumed-4",
+    quantityBasis: assumedQty ? "custom-assumed-qty"
+      : cr.servings ? "custom-servings" : "custom-assumed-4",
     customMeta: {
       frequencyNum: cr.frequencyNum,
       frequencyTime: cr.frequencyTime,
