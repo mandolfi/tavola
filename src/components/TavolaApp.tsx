@@ -22,8 +22,9 @@ import {
 } from "@/lib/catalog";
 import { t, type DictKey } from "@/lib/i18n";
 import { authClient } from "@/lib/auth/client";
-import LanguageSwitcher, { rememberLocale } from "./LanguageSwitcher";
+import LanguageSwitcher from "./LanguageSwitcher";
 import { SHOP_URLS } from "@/lib/retailers";
+import { translateUnmappedIngredient } from "@/lib/themealdb";
 
 const OBJECTIVES: Objective[] = ["zeroWaste", "lowCost", "lowCal", "balanced", "quick"];
 const DIETS: Diet[] = ["kid", "vegan", "vegetarian", "lowMeat", "glutenFree", "lowCal", "highProtein", "lactoseFree", "halal", "kosher"];
@@ -67,9 +68,17 @@ const variantNames = (variant: MealVariant, persons: Person[]) =>
     .map((id) => firstName(persons.find((p) => p.id === id)?.name ?? "—"))
     .join(" + ");
 
+/** "Avanzi di Lunedì · Cena" when we know where they were cooked. */
+const leftoverLabel = (locale: Locale, variant: MealVariant) =>
+  variant.leftoverFrom
+    ? t(locale, "meal.leftoverFrom", {
+        day: t(locale, `day.${variant.leftoverFrom.day}` as DictKey),
+        meal: t(locale, `meal.${variant.leftoverFrom.meal}` as DictKey),
+      })
+    : t(locale, "meal.leftover");
+
 export default function TavolaApp({ locale, authConfigured }: { locale: Locale; authConfigured: boolean }) {
   const router = useRouter();
-  useEffect(() => { rememberLocale(locale); }, [locale]);
   const [externalTick, setExternalTick] = useState(0);
   const [state, setState] = useState<HouseholdState | null>(null);
   useEffect(() => {
@@ -271,6 +280,7 @@ export default function TavolaApp({ locale, authConfigured }: { locale: Locale; 
                 {totals.expiringUsed.length > 0 && (
                   <li>{t(locale, "week.expiringUsed", { items: totals.expiringUsed.map((id) => ingredientById.get(id)?.names[locale]).join(", ") })}</li>
                 )}
+                <li>{t(locale, "week.preparations", { n: totals.preparations })}</li>
                 {totals.leftoverMeals > 0 && <li>{t(locale, "week.leftoverLunches", { n: totals.leftoverMeals })}</li>}
               </ul>
             </div>
@@ -321,7 +331,7 @@ export default function TavolaApp({ locale, authConfigured }: { locale: Locale; 
                                 {recipe?.source === "themealdb" && (
                                   <span className="ml-1 rounded-full bg-olive/15 px-1.5 py-0.5 text-[10px] font-bold text-olive">TheMealDB</span>
                                 )}
-                                {variant.leftover ? ` · ${t(locale, "meal.leftover")}` : ""}
+                                {variant.leftover ? ` · ${leftoverLabel(locale, variant)}` : ""}
                               </span>
                             );
                           })}
@@ -443,7 +453,7 @@ function MealDetail({ locale, slot, state, onClose, patchSlot }: {
   const swapVariant = (variant: MealVariant, recipeId: string) => {
     const next = variants.map((v) =>
       v.personIds.join("-") === variant.personIds.join("-")
-        ? { ...v, recipeId, leftover: undefined }
+        ? { ...v, recipeId, leftover: undefined, leftoverFrom: undefined }
         : v);
     patchSlot(slot, { variants: next, recipeId: next[0]?.recipeId ?? null, skipped: false, leftover: next.some((v) => v.leftover) });
   };
@@ -510,7 +520,7 @@ function MealDetail({ locale, slot, state, onClose, patchSlot }: {
                 {variants.length > 1
                   ? `${t(locale, "meal.forGroup", { names })}: ${recipe.names[locale]}`
                   : recipe.names[locale]}
-                {variant.leftover ? ` · ${t(locale, "meal.leftover")}` : ""}
+                {variant.leftover ? ` · ${leftoverLabel(locale, variant)}` : ""}
               </h3>
               <p className="text-sm text-ink/60">
                 {variant.leftover ? 0 : recipe.minutes} {t(locale, "meal.minutes")} · {recipe.kcal} kcal · {recipe.protein}g protein
@@ -553,11 +563,17 @@ function MealDetail({ locale, slot, state, onClose, patchSlot }: {
                 <>
                   <h4 className="mt-4 font-semibold text-deepgreen">{t(locale, "recipe.unmapped")}</h4>
                   <ul className="mt-2 space-y-1 text-sm text-ink/75">
-                    {recipe.unmappedIngredients.map((u) => <li key={u}>· {u}</li>)}
+                    {recipe.unmappedIngredients.map((u) => (
+                      <li key={u}>· {locale === "en" ? u : translateUnmappedIngredient(u, locale)}</li>
+                    ))}
                   </ul>
                 </>
               )}
-              <h4 className="mt-4 font-semibold text-deepgreen">{t(locale, "meal.steps")}</h4>
+              <h4 className="mt-4 font-semibold text-deepgreen">
+                {recipe.source === "themealdb" && locale !== "en"
+                  ? t(locale, "recipe.stepsEnglish")
+                  : t(locale, "meal.steps")}
+              </h4>
               <ol className="mt-2 list-decimal space-y-1 pl-5 text-sm text-ink/80">
                 {recipe.steps[locale].map((s) => <li key={s}>{s}</li>)}
               </ol>
