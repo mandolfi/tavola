@@ -1,20 +1,37 @@
 "use client";
-// CR28 — week as a grid: columns = days, rows = meals, one swimlane per
-// person inside each meal. A shared dish is one card covering its
-// eaters' lanes (same card, names listed). Cards move between days by
-// drag (desktop) or tap-Move → tap-destination (mobile fallback).
-import { Fragment, useState } from "react";
+// CR28 + CR30 — week view.
+// Mobile (<lg): one day at a time. Sticky day pills + day title always
+// visible, a 7x3 mini-map for orientation/jumping, swipe between days,
+// compact cards, "Move to…" sheet. No free 2D scrolling: you always
+// know which day and which meal you are looking at.
+// Desktop: full grid, sticky day headers and meal labels, drag cards.
+import { Fragment, useEffect, useRef, useState } from "react";
 import {
   allRecipes, assignManualDish, manualDishWarnings, moveVariantSwap,
   presentPersons, recipeById, recipeInSourceMode, slotVariants, unpinVariant,
   type Locale, type MealType, type PlanSlot,
 } from "@/lib/core";
+import {
+  WEEK_MEALS, cellState, clampDay, dayHasFixed, dayPreparations,
+  moveTargetDays, swipeDay, todayIndex, type CellState,
+} from "@/lib/week-nav";
 import { emptyCustomRecipe } from "@/lib/custom-recipes";
 import type { Recipe } from "@/lib/recipes";
 import type { HouseholdState } from "@/lib/state";
 import { t, type DictKey } from "@/lib/i18n";
 
-const MEAL_ROWS: MealType[] = ["breakfast", "lunch", "dinner"];
+const MEAL_ICON: Record<string, string> = {
+  breakfast: "☕", lunch: "🍽️", dinner: "🌙",
+};
+const STATE_STYLE: Record<CellState, string> = {
+  cook: "bg-deepgreen text-white",
+  leftover: "bg-olive/25 text-deepgreen",
+  fixed: "bg-terracotta text-white",
+  empty: "bg-white/60 text-ink/35 ring-1 ring-sand",
+};
+const STATE_SYMBOL: Record<CellState, string> = {
+  cook: "●", leftover: "♻️", fixed: "📌", empty: "·",
+};
 const firstName = (name: string) =>
   (name || "—").replace(/\s*\(demo\)/i, "").split(" ")[0];
 
@@ -25,10 +42,26 @@ export default function WeekGrid({ locale, state, slots, update, onSelect }: {
   update: (fn: (s: HouseholdState) => HouseholdState) => void;
   onSelect: (slot: PlanSlot) => void;
 }) {
+  const today = todayIndex();
+  const [selectedDay, setSelectedDay] = useState(today);
+  const [selectedMeal, setSelectedMeal] = useState<MealType | null>(null);
   const [pending, setPending] = useState<PendingMove | null>(null);
+  const [moveSheet, setMoveSheet] = useState<PendingMove | null>(null);
+  const [dragOver, setDragOver] = useState<{ day: number; meal: MealType } | null>(null);
   const [undoSlots, setUndoSlots] = useState<PlanSlot[] | null>(null);
   const [message, setMessage] = useState("");
   const [pinning, setPinning] = useState<{ day: number; meal: MealType } | null>(null);
+  const touchStart = useRef<{ x: number; y: number } | null>(null);
+  // Render only one layout (mobile day view OR desktop grid) so cards,
+  // buttons and test ids are never duplicated in the DOM.
+  const [isDesktop, setIsDesktop] = useState(false);
+  useEffect(() => {
+    const mq = window.matchMedia("(min-width: 1024px)");
+    const apply = () => setIsDesktop(mq.matches);
+    apply();
+    mq.addEventListener("change", apply);
+    return () => mq.removeEventListener("change", apply);
+  }, []);
 
   const doMove = (move: PendingMove, toDay: number) => {
     const result = moveVariantSwap(
@@ -36,13 +69,224 @@ export default function WeekGrid({ locale, state, slots, update, onSelect }: {
       { day: move.day, meal: move.meal }, toDay, move.personIds,
     );
     setPending(null);
+    setMoveSheet(null);
+    setDragOver(null);
     if (result.error) {
       setMessage(t(locale, `week.moveError.${result.error}` as DictKey));
       return;
     }
     setUndoSlots(slots);
     update((s) => ({ ...s, accepted: false, slots: result.slots }));
+    setSelectedDay(toDay);
     setMessage(t(locale, "week.moved"));
+  };
+
+  const jumpTo = (day: number, meal: MealType) => {
+    setSelectedDay(day);
+    setSelectedMeal(meal);
+    requestAnimationFrame(() => {
+      document.getElementById(`week-meal-${meal}`)
+        ?.scrollIntoView({ behavior: "smooth", block: "center" });
+    });
+  };
+
+  const slotAt = (day: number, meal: MealType) =>
+    slots.find((x) => x.day === day && x.meal === meal);
+
+  // CR31 — swap preview: what is under the finger/cursor, is it valid,
+  // and if not, why. moveVariantSwap is pure, so it doubles as validator.
+  const moveErrorFor = (move: PendingMove, toDay: number, toMeal: MealType) => {
+    if (toMeal !== move.meal) return "wrongMeal";
+    if (toDay === move.day) return "sameDay";
+    return moveVariantSwap(
+      slots, state.persons, state.fixedMeals,
+      { day: move.day, meal: move.meal }, toDay, move.personIds,
+    ).error ?? null;
+  };
+  const targetNames = (day: number, meal: MealType) => {
+    const target = slotAt(day, meal);
+    if (target?.fixedMealId) return `📌 ${t(locale, "week.state.fixed")}`;
+    const vs = target ? slotVariants(target, state.persons) : [];
+    return vs.length
+      ? vs.map((v) => recipeById(v.recipeId)?.names[locale] ?? "—").join(" · ")
+      : t(locale, "meal.out");
+  };
+  const swapPreview = (move: PendingMove, toDay: number, toMeal: MealType) =>
+    `${move.dish} ⇄ ${targetNames(toDay, toMeal)} · ` +
+    `${t(locale, `dayShort.${move.day}` as DictKey)} ${t(locale, `meal.${move.meal}` as DictKey)} ↔ ` +
+    `${t(locale, `dayShort.${toDay}` as DictKey)} ${t(locale, `meal.${toMeal}` as DictKey)}`;
+
+  // One meal cell: shared by the mobile day view and the desktop grid.
+  const renderCell = (day: number, meal: MealType) => {
+    const slot = slotAt(day, meal);
+    const fixed = state.fixedMeals.find((f) => f.id === slot?.fixedMealId);
+    const variants = slot ? slotVariants(slot, state.persons) : [];
+    const present = presentPersons(state.persons, day, meal);
+    const isTarget = pending && pending.meal === meal && pending.day !== day;
+    const isDragOver = dragOver?.day === day && dragOver.meal === meal;
+    const dragError = pending && isDragOver
+      ? moveErrorFor(pending, day, meal) : null;
+    return (
+      <div key={`${meal}-${day}`}
+        data-testid={`grid-cell-${meal}-${day}`}
+        data-dragover={isDragOver ? (dragError ? "invalid" : "valid") : undefined}
+        className={`rounded-2xl p-2 transition ${
+          isDragOver
+            ? dragError
+              ? "bg-red-100 ring-4 ring-red-500"
+              : "bg-olive/25 ring-4 ring-terracotta"
+            : isTarget
+              ? "bg-olive/10 ring-2 ring-olive"
+              : "bg-white/70 ring-1 ring-sand"}`}
+        onDragOver={(e) => {
+          if (!pending) return;
+          e.preventDefault();
+          if (!isDragOver) setDragOver({ day, meal });
+        }}
+        onDragLeave={() => { if (isDragOver) setDragOver(null); }}
+        onDrop={(e) => {
+          e.preventDefault();
+          if (!pending) return;
+          const err = moveErrorFor(pending, day, meal);
+          if (err) {
+            setMessage(t(locale, `week.moveError.${err}` as DictKey));
+            setPending(null);
+            setDragOver(null);
+            return;
+          }
+          doMove(pending, day);
+        }}
+        onClick={() => { if (isTarget && pending) doMove(pending, day); }}>
+        {slot?.fixedBreakfast ? (
+          <div className="space-y-1">
+            {present.map((p) => (
+              <div key={p.id} className="rounded-xl bg-parchment/80 px-2.5 py-2 text-sm">
+                <span className="font-bold text-deepgreen">{firstName(p.name)}: </span>
+                {t(locale, `breakfast.${p.breakfast?.preset ?? "milkCereals"}` as DictKey)}
+                <span className="ml-1 font-bold text-olive">📌</span>
+              </div>
+            ))}
+          </div>
+        ) : fixed ? (
+          <div className="rounded-xl bg-parchment px-2.5 py-2.5">
+            <span className="font-semibold">
+              {t(locale, `fixed.${fixed.preset}` as DictKey)}
+            </span>
+            <span className="ml-1.5 text-xs font-bold text-olive">
+              📌 {t(locale, "fixed.badge")}
+            </span>
+            <span className="block text-xs text-ink/55">
+              {present.map((p) => firstName(p.name)).join(" + ")}
+            </span>
+          </div>
+        ) : !slot || slot.skipped || !variants.length ? (
+          <div className="px-2.5 py-2.5 text-sm text-ink/50">{t(locale, "meal.out")}</div>
+        ) : (
+          <div className="space-y-1.5">
+            {variants.map((variant) => {
+              const recipe = recipeById(variant.recipeId);
+              const eaters = variant.personIds
+                .map((id) => firstName(state.persons.find((p) => p.id === id)?.name ?? "—"))
+                .join(" + ");
+              const movable = meal !== "breakfast" && !variant.leftover;
+              const move: PendingMove = {
+                day, meal, personIds: variant.personIds,
+                dish: recipe?.names[locale] ?? "",
+              };
+              return (
+                <article key={variant.personIds.join("-")}
+                  draggable={movable}
+                  onDragStart={() => movable && setPending(move)}
+                  onDragEnd={() => { setPending(null); setDragOver(null); }}
+                  className={`rounded-xl px-2.5 py-2 ring-1 ${
+                    pending?.day === day && pending.meal === meal
+                      && pending.personIds.join("-") === variant.personIds.join("-")
+                      ? "bg-parchment/40 opacity-50 ring-2 ring-dashed ring-terracotta"
+                      : variant.leftover
+                        ? "bg-olive/10 ring-olive/40"
+                        : "bg-parchment/80 ring-sand"}`}>
+                  <button className="block min-h-11 w-full text-left"
+                    onClick={(e) => { e.stopPropagation(); onSelect(slot); }}>
+                    <span className="block text-[11px] font-bold uppercase tracking-wide text-deepgreen">
+                      {eaters}
+                    </span>
+                    <span className="block font-semibold leading-snug">
+                      {recipe?.names[locale] ?? "—"}
+                    </span>
+                    <span className="mt-0.5 flex flex-wrap gap-1 text-[10px] font-bold">
+                      {recipe?.source === "custom" && (
+                        <span className="rounded-full bg-terracotta/15 px-1.5 py-0.5 text-terracotta">
+                          {t(locale, "recipes.sourceCustom")}
+                        </span>
+                      )}
+                      {recipe?.source === "themealdb" && (
+                        <span className="rounded-full bg-olive/15 px-1.5 py-0.5 text-olive">
+                          TheMealDB
+                        </span>
+                      )}
+                      {variant.leftover && (
+                        <span className="rounded-full bg-olive/20 px-1.5 py-0.5 text-deepgreen">
+                          ♻️ {variant.leftoverFrom
+                            ? t(locale, "meal.leftoverFrom", {
+                                day: t(locale, `day.${variant.leftoverFrom.day}` as DictKey),
+                                meal: t(locale, `meal.${variant.leftoverFrom.meal}` as DictKey),
+                              })
+                            : t(locale, "meal.leftover")}
+                        </span>
+                      )}
+                      {variant.manual && (
+                        <span className="rounded-full bg-terracotta px-1.5 py-0.5 text-white">
+                          {t(locale, "pin.manual")}
+                        </span>
+                      )}
+                      {recipe?.customMeta?.noIngredients && (
+                        <span className="rounded-full bg-amber-100 px-1.5 py-0.5 text-amber-900">
+                          ⚠️ {t(locale, "recipes.filterWithoutIng")}
+                        </span>
+                      )}
+                    </span>
+                  </button>
+                  <div className="mt-1 flex flex-wrap gap-1.5">
+                    {meal !== "breakfast" && (
+                      <button className="chip min-h-11 px-3 text-sm"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          if (variant.leftover) {
+                            setMessage(t(locale, "week.moveError.leftover"));
+                            return;
+                          }
+                          setMoveSheet(move);
+                        }}>
+                        ⇄ {t(locale, "week.moveTo")}
+                      </button>
+                    )}
+                    {variant.manual && (
+                      <button className="chip min-h-11 px-3 text-sm"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setUndoSlots(slots);
+                          update((st) => ({
+                            ...st, accepted: false,
+                            slots: unpinVariant(slots, day, meal, variant.personIds),
+                          }));
+                        }}>
+                        {t(locale, "pin.unpin")}
+                      </button>
+                    )}
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+        )}
+        {meal !== "breakfast" && !fixed && (
+          <button className="chip mt-1.5 min-h-11 px-3 text-sm"
+            onClick={(e) => { e.stopPropagation(); setPinning({ day, meal }); }}>
+            {t(locale, "pin.add")}
+          </button>
+        )}
+      </div>
+    );
   };
 
   return (
@@ -51,10 +295,11 @@ export default function WeekGrid({ locale, state, slots, update, onSelect }: {
         <p className="text-sm text-ink/65">
           {pending
             ? t(locale, "week.movePick", { dish: pending.dish })
-            : t(locale, "week.moveHint")}
+            : <><span className="lg:hidden">{t(locale, "week.swipeHint")}</span>
+                <span className="hidden lg:inline">{t(locale, "week.moveHint")}</span></>}
         </p>
         {undoSlots && (
-          <button className="chip" onClick={() => {
+          <button className="chip min-h-11 px-3" onClick={() => {
             update((s) => ({ ...s, accepted: false, slots: undoSlots }));
             setUndoSlots(null);
             setMessage("");
@@ -63,173 +308,245 @@ export default function WeekGrid({ locale, state, slots, update, onSelect }: {
           </button>
         )}
       </div>
+      {pending && dragOver && (
+        <p role="status" data-testid="swap-preview"
+          className={`mt-2 rounded-2xl px-4 py-2.5 text-sm font-bold ${
+            moveErrorFor(pending, dragOver.day, dragOver.meal)
+              ? "bg-red-100 text-red-900"
+              : "bg-olive/20 text-deepgreen"}`}>
+          {swapPreview(pending, dragOver.day, dragOver.meal)}
+          {moveErrorFor(pending, dragOver.day, dragOver.meal) && (
+            <span className="block font-semibold">
+              {t(locale, `week.moveError.${moveErrorFor(pending, dragOver.day, dragOver.meal)}` as DictKey)}
+            </span>
+          )}
+        </p>
+      )}
       {message && (
-        <p role="status" className="mt-2 rounded-2xl bg-parchment px-4 py-2 text-sm font-bold text-deepgreen">
+        <p role="status" className="mt-2 rounded-2xl bg-parchment px-4 py-2.5 text-sm font-bold text-deepgreen">
           {message}
         </p>
       )}
-      <div className="mt-3 overflow-x-auto pb-2">
-        <div className="grid min-w-[1540px] grid-cols-[7rem_repeat(7,minmax(200px,1fr))] gap-2">
-          <span />
+
+      {/* ---------- Mobile: one day at a time ---------- */}
+      {!isDesktop && (<div>
+        {/* Mini-map: the whole week in one glance, tap to jump. */}
+        <div className="mt-3 rounded-3xl bg-white/70 p-2.5 ring-1 ring-sand"
+          aria-label={t(locale, "week.minimap")}>
+          <div className="grid grid-cols-[2.2rem_repeat(7,1fr)] items-center gap-1">
+            <span />
+            {[0, 1, 2, 3, 4, 5, 6].map((day) => (
+              <span key={day}
+                className={`text-center text-[11px] font-bold ${
+                  day === selectedDay ? "text-terracotta" : "text-ink/55"}`}>
+                {t(locale, `dayShort.${day}` as DictKey)}
+                {day === today && <span className="block text-[8px] leading-none">●</span>}
+              </span>
+            ))}
+            {WEEK_MEALS.map((meal) => (
+              <Fragment key={meal}>
+                <span className="text-center text-sm" aria-hidden="true">
+                  {MEAL_ICON[meal]}
+                </span>
+                {[0, 1, 2, 3, 4, 5, 6].map((day) => {
+                  const st = cellState(slotAt(day, meal));
+                  return (
+                    <button key={day}
+                      data-testid={`minimap-${meal}-${day}`}
+                      aria-label={`${t(locale, `day.${day}` as DictKey)} ${t(locale, `meal.${meal}` as DictKey)}: ${t(locale, `week.state.${st}` as DictKey)}`}
+                      aria-pressed={day === selectedDay && meal === selectedMeal}
+                      className={`flex min-h-11 items-center justify-center rounded-lg text-xs font-bold ${STATE_STYLE[st]} ${
+                        day === selectedDay ? "ring-2 ring-terracotta ring-offset-1" : ""}`}
+                      onClick={() => jumpTo(day, meal)}>
+                      {STATE_SYMBOL[st]}
+                    </button>
+                  );
+                })}
+              </Fragment>
+            ))}
+          </div>
+        </div>
+
+        {/* Sticky orientation bar: day pills + current day, always visible. */}
+        <div className="sticky top-0 z-30 -mx-1 mt-3 bg-cream/95 px-1 pb-2 pt-1 backdrop-blur">
+          <div className="grid grid-cols-7 gap-1" role="tablist"
+            aria-label={t(locale, "week.minimap")}>
+            {[0, 1, 2, 3, 4, 5, 6].map((day) => {
+              const prep = dayPreparations(slots, day);
+              const on = day === selectedDay;
+              return (
+                <button key={day} role="tab" aria-selected={on}
+                  data-testid={`day-pill-${day}`}
+                  className={`flex min-h-[52px] flex-col items-center justify-center rounded-2xl px-0.5 py-1 ring-1 transition ${
+                    on
+                      ? "bg-deepgreen text-white ring-deepgreen"
+                      : "bg-white/70 text-deepgreen ring-sand"}`}
+                  onClick={() => { setSelectedDay(day); setSelectedMeal(null); }}>
+                  <span className="text-sm font-bold leading-tight">
+                    {t(locale, `dayShort.${day}` as DictKey)}
+                  </span>
+                  <span className={`text-[10px] font-semibold leading-tight ${on ? "text-white/85" : "text-ink/55"}`}>
+                    {day === today
+                      ? t(locale, "week.today")
+                      : prep > 0
+                        ? `🍳 ${prep}`
+                        : dayHasFixed(slots, day) ? "📌" : "·"}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+          <div className="mt-1.5 flex items-center justify-between gap-2">
+            <button className="chip min-h-11 px-3" disabled={selectedDay === 0}
+              aria-label={t(locale, "week.prevDay")}
+              onClick={() => setSelectedDay(clampDay(selectedDay - 1))}>
+              ← {selectedDay > 0 ? t(locale, `dayShort.${selectedDay - 1}` as DictKey) : ""}
+            </button>
+            <h2 className="text-center font-display text-xl text-deepgreen">
+              {t(locale, `day.${selectedDay}` as DictKey)}
+              {selectedDay === today && (
+                <span className="ml-1.5 align-middle text-xs font-bold uppercase text-terracotta">
+                  {t(locale, "week.today")}
+                </span>
+              )}
+              <span className="block font-body text-xs font-semibold text-ink/55">
+                {t(locale, "week.dayPrep", { n: dayPreparations(slots, selectedDay) })}
+                {dayHasFixed(slots, selectedDay) ? " · 📌" : ""}
+              </span>
+            </h2>
+            <button className="chip min-h-11 px-3" disabled={selectedDay === 6}
+              aria-label={t(locale, "week.nextDay")}
+              onClick={() => setSelectedDay(clampDay(selectedDay + 1))}>
+              {selectedDay < 6 ? t(locale, `dayShort.${selectedDay + 1}` as DictKey) : ""} →
+            </button>
+          </div>
+        </div>
+
+        {/* The selected day, vertical only. Swipe sideways to change day. */}
+        <div key={selectedDay} className="pop-in space-y-4 pb-2"
+          onTouchStart={(e) => {
+            const t0 = e.touches[0];
+            touchStart.current = { x: t0.clientX, y: t0.clientY };
+          }}
+          onTouchEnd={(e) => {
+            const start = touchStart.current;
+            touchStart.current = null;
+            if (!start) return;
+            const t0 = e.changedTouches[0];
+            const next = swipeDay(
+              selectedDay, t0.clientX - start.x, t0.clientY - start.y);
+            if (next !== selectedDay) {
+              setSelectedDay(next);
+              setSelectedMeal(null);
+            }
+          }}>
+          {WEEK_MEALS.map((meal) => (
+            <section key={meal} id={`week-meal-${meal}`}
+              aria-label={`${t(locale, `day.${selectedDay}` as DictKey)} ${t(locale, `meal.${meal}` as DictKey)}`}
+              className={`rounded-3xl p-2 ring-1 transition ${
+                selectedMeal === meal
+                  ? "bg-white/80 ring-2 ring-terracotta"
+                  : "bg-transparent ring-transparent"}`}>
+              <h3 className="flex items-baseline gap-2 px-1 pb-1.5">
+                <span aria-hidden="true">{MEAL_ICON[meal]}</span>
+                <span className="font-display text-lg text-deepgreen">
+                  {t(locale, `meal.${meal}` as DictKey)}
+                </span>
+                <span className="text-xs font-bold uppercase tracking-wide text-ink/45">
+                  {t(locale, `day.${selectedDay}` as DictKey)} ·{" "}
+                  {t(locale, `week.state.${cellState(slotAt(selectedDay, meal))}` as DictKey)}
+                </span>
+              </h3>
+              {renderCell(selectedDay, meal)}
+            </section>
+          ))}
+        </div>
+      </div>
+
+      )}
+      {/* ---------- Desktop: full grid, sticky headers ---------- */}
+      {isDesktop && (
+      <div className="mt-3 max-h-[82vh] overflow-auto pb-2">
+        <div className="grid min-w-[1060px] grid-cols-[6rem_repeat(7,minmax(132px,1fr))] gap-2">
+          <span className="sticky left-0 top-0 z-20 bg-cream" />
           {[0, 1, 2, 3, 4, 5, 6].map((day) => (
-            <h2 key={day} className="font-display text-lg text-deepgreen">
+            <h2 key={day}
+              className="sticky top-0 z-10 bg-cream pb-1 font-display text-lg text-deepgreen">
               {t(locale, `day.${day}` as DictKey)}
+              {day === today && (
+                <span className="ml-1.5 text-xs font-bold uppercase text-terracotta">
+                  {t(locale, "week.today")}
+                </span>
+              )}
+              <span className="block font-body text-xs font-semibold text-ink/55">
+                {t(locale, "week.dayPrep", { n: dayPreparations(slots, day) })}
+              </span>
             </h2>
           ))}
-          {MEAL_ROWS.map((meal) => (
+          {WEEK_MEALS.map((meal) => (
             <Fragment key={meal}>
-              <div
-                className="flex items-start pt-3 text-xs font-bold uppercase tracking-wide text-olive">
-                {t(locale, `meal.${meal}` as DictKey)}
+              <div className="sticky left-0 z-10 flex items-start bg-cream pt-3 text-xs font-bold uppercase tracking-wide text-olive">
+                {MEAL_ICON[meal]} {t(locale, `meal.${meal}` as DictKey)}
               </div>
-              {[0, 1, 2, 3, 4, 5, 6].map((day) => {
-                const slot = slots.find((x) => x.day === day && x.meal === meal);
-                const fixed = state.fixedMeals.find((f) => f.id === slot?.fixedMealId);
-                const variants = slot ? slotVariants(slot, state.persons) : [];
-                const present = presentPersons(state.persons, day, meal);
-                const isTarget = pending && pending.meal === meal && pending.day !== day;
-                return (
-                  <div key={`${meal}-${day}`}
-                    data-testid={`grid-cell-${meal}-${day}`}
-                    className={`min-h-28 rounded-2xl p-2 ring-1 transition ${
-                      isTarget ? "bg-olive/10 ring-olive" : "bg-white/70 ring-sand"}`}
-                    onDragOver={(e) => { if (pending?.meal === meal) e.preventDefault(); }}
-                    onDrop={(e) => {
-                      e.preventDefault();
-                      if (pending) doMove(pending, day);
-                    }}
-                    onClick={() => { if (isTarget && pending) doMove(pending, day); }}>
-                    {slot?.fixedBreakfast ? (
-                      <div className="space-y-1">
-                        {present.map((p) => (
-                          <div key={p.id} className="rounded-xl bg-parchment/80 px-2 py-1.5 text-xs">
-                            <span className="font-bold text-deepgreen">{firstName(p.name)}: </span>
-                            {t(locale, `breakfast.${p.breakfast?.preset ?? "milkCereals"}` as DictKey)}
-                            <span className="ml-1 font-bold text-olive">📌</span>
-                          </div>
-                        ))}
-                      </div>
-                    ) : fixed ? (
-                      <div className="rounded-xl bg-parchment px-2 py-2 text-sm font-semibold">
-                        {t(locale, `fixed.${fixed.preset}` as DictKey)}
-                        <span className="ml-1 text-xs font-bold text-olive">
-                          📌 {t(locale, "fixed.badge")}
-                        </span>
-                        <span className="block text-xs text-ink/55">
-                          {present.map((p) => firstName(p.name)).join(" + ")}
-                        </span>
-                      </div>
-                    ) : !slot || slot.skipped || !variants.length ? (
-                      <div className="px-2 py-2 text-sm text-ink/50">{t(locale, "meal.out")}</div>
-                    ) : (
-                      <div className="space-y-1.5">
-                        {variants.map((variant) => {
-                          const recipe = recipeById(variant.recipeId);
-                          const eaters = variant.personIds
-                            .map((id) => firstName(state.persons.find((p) => p.id === id)?.name ?? "—"))
-                            .join(" + ");
-                          const movable = meal !== "breakfast" && !variant.leftover;
-                          return (
-                            <article key={variant.personIds.join("-")}
-                              draggable={movable}
-                              onDragStart={() => movable && setPending({
-                                day, meal, personIds: variant.personIds,
-                                dish: recipe?.names[locale] ?? "",
-                              })}
-                              className={`rounded-xl px-2 py-2 ring-1 ${
-                                variant.leftover
-                                  ? "bg-olive/10 ring-olive/40"
-                                  : "bg-parchment/80 ring-sand"}`}>
-                              <button className="block w-full text-left"
-                                onClick={(e) => { e.stopPropagation(); onSelect(slot); }}>
-                                <span className="block text-[11px] font-bold uppercase tracking-wide text-deepgreen">
-                                  {eaters}
-                                </span>
-                                <span className="block text-sm font-semibold leading-snug">
-                                  {recipe?.names[locale] ?? "—"}
-                                </span>
-                                <span className="mt-0.5 flex flex-wrap gap-1 text-[10px] font-bold">
-                                  {recipe?.source === "custom" && (
-                                    <span className="rounded-full bg-terracotta/15 px-1.5 py-0.5 text-terracotta">
-                                      {t(locale, "recipes.sourceCustom")}
-                                    </span>
-                                  )}
-                                  {recipe?.source === "themealdb" && (
-                                    <span className="rounded-full bg-olive/15 px-1.5 py-0.5 text-olive">
-                                      TheMealDB
-                                    </span>
-                                  )}
-                                  {variant.leftover && (
-                                    <span className="rounded-full bg-olive/20 px-1.5 py-0.5 text-deepgreen">
-                                      ♻️ {variant.leftoverFrom
-                                        ? t(locale, "meal.leftoverFrom", {
-                                            day: t(locale, `day.${variant.leftoverFrom.day}` as DictKey),
-                                            meal: t(locale, `meal.${variant.leftoverFrom.meal}` as DictKey),
-                                          })
-                                        : t(locale, "meal.leftover")}
-                                    </span>
-                                  )}
-                                  {variant.manual && (
-                                    <span className="rounded-full bg-terracotta px-1.5 py-0.5 text-white">
-                                      {t(locale, "pin.manual")}
-                                    </span>
-                                  )}
-                                  {recipe?.customMeta?.noIngredients && (
-                                    <span className="rounded-full bg-amber-100 px-1.5 py-0.5 text-amber-900">
-                                      ⚠️ {t(locale, "recipes.filterWithoutIng")}
-                                    </span>
-                                  )}
-                                </span>
-                              </button>
-                              {variant.manual && (
-                                <button className="chip mt-1.5 mr-1 !px-2.5 !py-1 !text-xs"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    setUndoSlots(slots);
-                                    update((st) => ({
-                                      ...st, accepted: false,
-                                      slots: unpinVariant(slots, day, meal, variant.personIds),
-                                    }));
-                                  }}>
-                                  {t(locale, "pin.unpin")}
-                                </button>
-                              )}
-                              {meal !== "breakfast" && (
-                                <button className="chip mt-1.5 !px-2.5 !py-1 !text-xs"
-                                  aria-pressed={pending?.day === day
-                                    && pending.personIds.join("-") === variant.personIds.join("-")}
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    if (variant.leftover) {
-                                      setMessage(t(locale, "week.moveError.leftover"));
-                                      return;
-                                    }
-                                    setPending({
-                                      day, meal, personIds: variant.personIds,
-                                      dish: recipe?.names[locale] ?? "",
-                                    });
-                                  }}>
-                                  ⇄ {t(locale, "week.move")}
-                                </button>
-                              )}
-                            </article>
-                          );
-                        })}
-                      </div>
-                    )}
-                    {meal !== "breakfast" && !fixed && (
-                      <button className="chip mt-1.5 !px-2.5 !py-1 !text-xs"
-                        onClick={(e) => { e.stopPropagation(); setPinning({ day, meal }); }}>
-                        {t(locale, "pin.add")}
-                      </button>
-                    )}
-                  </div>
-                );
-              })}
+              {[0, 1, 2, 3, 4, 5, 6].map((day) => renderCell(day, meal))}
             </Fragment>
           ))}
         </div>
       </div>
+
+      )}
+      {/* Move-to sheet: pick the destination day, see what swaps back. */}
+      {moveSheet && (
+        <div className="fixed inset-0 z-50 flex items-end bg-ink/50 sm:items-center sm:justify-center"
+          role="dialog" aria-modal="true"
+          aria-label={t(locale, "week.moveToTitle", { dish: moveSheet.dish })}>
+          <div className="max-h-[92vh] w-full max-w-lg overflow-y-auto rounded-t-3xl bg-cream p-5 sm:rounded-3xl">
+            <div className="flex items-start justify-between gap-3">
+              <h2 className="font-display text-xl text-deepgreen">
+                {t(locale, "week.moveToTitle", { dish: moveSheet.dish })}
+              </h2>
+              <button onClick={() => setMoveSheet(null)} className="btn-ghost min-h-11 !px-3"
+                aria-label={t(locale, "recipes.cancel")}>✕</button>
+            </div>
+            <p className="mt-1 text-sm text-ink/65">
+              {t(locale, `day.${moveSheet.day}` as DictKey)} ·{" "}
+              {t(locale, `meal.${moveSheet.meal}` as DictKey)} ⇄
+            </p>
+            <div className="mt-3 space-y-2">
+              {moveTargetDays(moveSheet.day).map((day) => {
+                const err = moveErrorFor(moveSheet, day, moveSheet.meal);
+                return (
+                  <button key={day} disabled={Boolean(err)}
+                    data-testid={`move-target-${day}`}
+                    className={`flex min-h-11 w-full items-center justify-between gap-3 rounded-2xl p-3 text-left ring-1 transition ${
+                      err
+                        ? "cursor-not-allowed bg-red-50 ring-2 ring-red-400"
+                        : "bg-parchment/70 ring-sand hover:bg-olive/15 hover:ring-2 hover:ring-terracotta"}`}
+                    onClick={() => doMove(moveSheet, day)}>
+                    <span className="font-bold text-deepgreen">
+                      {t(locale, `day.${day}` as DictKey)}
+                      {day === today && (
+                        <span className="ml-1.5 text-xs font-bold uppercase text-terracotta">
+                          {t(locale, "week.today")}
+                        </span>
+                      )}
+                      <span className="block text-sm font-semibold text-ink/70">
+                        {swapPreview(moveSheet, day, moveSheet.meal)}
+                      </span>
+                      {err && (
+                        <span className="block text-sm font-bold text-red-800">
+                          {t(locale, `week.moveError.${err}` as DictKey)}
+                        </span>
+                      )}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
+
       {pinning && (
         <PinDishDialog locale={locale} state={state} slots={slots}
           day={pinning.day} meal={pinning.meal}
