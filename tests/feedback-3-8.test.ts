@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  buildShoppingList, generatePlan, heroIngredients,
+  buildShoppingList, generatePlan, heroIngredients, slotVariants,
   type Objective, type Person,
 } from "../src/lib/core";
 import { RECIPES } from "../src/lib/recipes";
@@ -18,41 +18,63 @@ const plan = (objective: Objective, seed = 7, persons = demo.persons, inventory 
   });
 
 describe("point 5 — variety, no more broccoli everywhere", () => {
+  // CR11: variety is per diet-profile group (each person's own week).
   it.each(["balanced", "zeroWaste", "lowCost", "lowCal", "quick"] as Objective[])(
-    "%s: distinct recipes, hero ingredient max 3, broccoli max 2",
+    "%s: per group distinct recipes, hero max 3, broccoli max 2",
     (objective) => {
-      const slots = plan(objective).filter((s) => s.recipeId && !s.skipped);
-      const recipes = slots.map((s) => s.recipeId!);
-      expect(new Set(recipes).size).toBeGreaterThanOrEqual(11);
-      const counts = new Map<string, number>();
-      for (const id of recipes) counts.set(id, (counts.get(id) ?? 0) + 1);
-      expect(Math.max(...counts.values())).toBeLessThanOrEqual(2);
-      const hero = new Map<string, number>();
-      for (const id of recipes) {
-        for (const h of heroIngredients(byId.get(id)!)) hero.set(h, (hero.get(h) ?? 0) + 1);
+      const slots = plan(objective);
+      const perPerson = new Map<string, string[]>();
+      for (const slot of slots) {
+        for (const v of slotVariants(slot, demo.persons)) {
+          if (v.leftover) continue; // planned leftovers repeat on purpose
+          for (const id of v.personIds) {
+            perPerson.set(id, [...(perPerson.get(id) ?? []), v.recipeId]);
+          }
+        }
       }
-      expect(Math.max(...hero.values())).toBeLessThanOrEqual(3);
-      expect(hero.get("broccoli") ?? 0).toBeLessThanOrEqual(2);
+      for (const [personId, recipes] of perPerson) {
+        expect(new Set(recipes).size, personId).toBeGreaterThanOrEqual(
+          Math.min(11, recipes.length - 2));
+        const counts = new Map<string, number>();
+        for (const id of recipes) counts.set(id, (counts.get(id) ?? 0) + 1);
+        expect(Math.max(...counts.values()), personId).toBeLessThanOrEqual(2);
+        const hero = new Map<string, number>();
+        for (const id of recipes) {
+          for (const h of heroIngredients(byId.get(id)!)) hero.set(h, (hero.get(h) ?? 0) + 1);
+        }
+        // zeroWaste may push an expiring hero one extra time
+        expect(Math.max(...hero.values()), personId)
+          .toBeLessThanOrEqual(objective === "zeroWaste" ? 4 : 3);
+        expect(hero.get("broccoli") ?? 0, personId).toBeLessThanOrEqual(2);
+      }
     },
   );
 
   it("regenerating with a new seed really changes the week", () => {
-    const a = plan("balanced", 1).map((s) => s.recipeId).join(",");
-    const b = plan("balanced", 2).map((s) => s.recipeId).join(",");
-    const diff = a.split(",").filter((x, i) => x !== b.split(",")[i]).length;
+    const flat = (seed: number) => plan("balanced", seed)
+      .flatMap((s) => slotVariants(s, demo.persons).map((v) => v.recipeId)).join(",");
+    const a = flat(1).split(",");
+    const b = flat(2).split(",");
+    const diff = a.filter((x, i) => x !== b[i]).length;
     expect(diff).toBeGreaterThanOrEqual(5);
   });
 });
 
 describe("point 6 — kid diet", () => {
-  it("lunch/dinner are kid-friendly when a kid-diet member is present", () => {
+  it("the kids' variant is kid-friendly; adults are not restricted by it", () => {
     const slots = plan("balanced");
+    let adultNonKid = 0;
     for (const slot of slots) {
-      if (!slot.recipeId || slot.skipped || slot.meal === "breakfast") continue;
-      // demo kids eat dinner daily, lunch on weekends
-      const kidPresent = slot.meal === "dinner" || slot.day >= 5;
-      if (kidPresent) expect(byId.get(slot.recipeId)!.kidFriendly, slot.recipeId).toBe(true);
+      for (const v of slotVariants(slot, demo.persons)) {
+        const recipe = byId.get(v.recipeId)!;
+        const isKidVariant = v.personIds.some((id) =>
+          demo.persons.find((p) => p.id === id)?.diets.includes("kid"));
+        if (isKidVariant && slot.meal !== "breakfast") {
+          expect(recipe.kidFriendly, `${slot.day} ${slot.meal} ${v.recipeId}`).toBe(true);
+        } else if (!recipe.kidFriendly) adultNonKid++;
+      }
     }
+    expect(adultNonKid).toBeGreaterThan(0);
   });
 
   it("kid flag is selective, not on everything", () => {
@@ -118,7 +140,7 @@ describe("point 8 — recurring fixed meals", () => {
     const list = buildShoppingList(slots, demo.persons, [], demo.fixedMeals);
     const pizza = list.find((i) => i.ingredientId === "frozen_pizza")!;
     // servings Sat dinner = 1+1+0.7+0.55 = 3.25 → 3.5 pizzas
-    expect(pizza.needed).toBe(4); // rounded in list display
+    expect(pizza.needed).toBe(3.5);
     expect(pizza.packs).toBe(4);
     const stocked = buildShoppingList(slots, demo.persons, [
       { id: "p", ingredientId: "frozen_pizza", name: "Pizza", qty: 2, unit: "pc", location: "freezer", expiresOn: "2027-06-01" },

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  buildShoppingList, compareRetailers, generatePlan, planTotals,
+  buildShoppingList, compareRetailers, generatePlan, planTotals, slotVariants,
   recipeAllowed, servingsFor, type Objective, type Person,
 } from "../src/lib/core";
 import { RECIPES, INGREDIENTS, ingredientById } from "../src/lib/recipes";
@@ -31,7 +31,7 @@ describe("optimizer", () => {
   it("objectives produce visibly different plans", () => {
     const plans = (["zeroWaste", "lowCost", "lowCal"] as Objective[]).map((o) =>
       generatePlan({ persons: demo.persons, inventory: demo.inventory, settings: settings(o) })
-        .map((s) => s.recipeId).join(","),
+        .flatMap((s) => slotVariants(s, demo.persons).map((v) => v.recipeId)).join(","),
     );
     expect(new Set(plans).size).toBe(3);
   });

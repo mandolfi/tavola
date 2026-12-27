@@ -1,7 +1,7 @@
 "use client";
 import { useMemo, useState } from "react";
-import { generatePlan, planTotals, type Locale, type Objective } from "@/lib/core";
-import { RECIPES } from "@/lib/recipes";
+import { generatePlan, planTotals, sharedBaseIngredients, slotVariants, type Locale, type Objective } from "@/lib/core";
+import { RECIPES, ingredientById } from "@/lib/recipes";
 import { demoState } from "@/lib/state";
 import { t, type DictKey } from "@/lib/i18n";
 
@@ -19,6 +19,7 @@ export default function DemoPlanner({ locale }: { locale: Locale }) {
   );
   const totals = useMemo(() => planTotals(slots, demo.persons, demo.inventory, demo.fixedMeals), [slots, demo]);
   const recipeName = (id: string | null) => RECIPES.find((r) => r.id === id)?.names[locale] ?? "—";
+  const firstName = (name: string) => name.replace(/\s*\(demo\)/i, "").split(" ")[0];
 
   return (
     <div className="card p-5 sm:p-8" data-testid="demo-planner">
@@ -61,10 +62,30 @@ export default function DemoPlanner({ locale }: { locale: Locale }) {
               return (
                 <div key={meal} className="mt-2">
                   <div className="text-[11px] uppercase text-ink/50">{t(locale, `meal.${meal}` as DictKey)}</div>
-                  <div className="text-sm font-medium leading-snug">
-                    {slot?.skipped ? t(locale, "meal.out") : recipeName(slot?.recipeId ?? null)}
-                    {slot?.leftover ? ` · ${t(locale, "meal.leftover")}` : ""}
-                  </div>
+                  {slot && !slot.skipped && slotVariants(slot, demo.persons).length ? (
+                    <div className="space-y-0.5 text-sm font-medium leading-snug">
+                      {slotVariants(slot, demo.persons).map((v) => (
+                        <div key={v.personIds.join("-")}>
+                          <span className="font-bold text-deepgreen">
+                            {v.personIds.map((id) => firstName(demo.persons.find((p) => p.id === id)?.name ?? "—")).join(" + ")}:
+                          </span>{" "}
+                          {recipeName(v.recipeId)}{v.leftover ? ` · ${t(locale, "meal.leftover")}` : ""}
+                        </div>
+                      ))}
+                      {sharedBaseIngredients(slot, demo.persons).length > 0 && (
+                        <div className="text-xs font-semibold text-olive">
+                          {t(locale, "meal.sharedBase", {
+                            items: sharedBaseIngredients(slot, demo.persons)
+                              .map((id) => ingredientById.get(id)?.names[locale] ?? id).join(" + "),
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="text-sm font-medium leading-snug">
+                      {slot?.skipped ? t(locale, "meal.out") : recipeName(slot?.recipeId ?? null)}
+                    </div>
+                  )}
                 </div>
               );
             })}
