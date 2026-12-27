@@ -45,6 +45,8 @@ export interface Recipe {
   extraTags?: string[];
   /** minutes/kcal are estimates for external recipes. */
   estimated?: boolean;
+  /** Sandwich/burger-style dish: lunch material, penalised at dinner. */
+  fastFood?: boolean;
 }
 
 // Compact constructors keep the catalogue readable and typo-resistant.
