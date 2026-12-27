@@ -158,6 +158,8 @@ export interface GroceryItem {
   status: GroceryStatus;
   picnic?: PicnicPurchase;
   dishes: DishRef[];
+  /** CR44 declared home substitutions covering part of the need. */
+  substitutions?: { ingredientId: string; name: string; qty: number }[];
 }
 
 export interface DishIngredient {
@@ -345,6 +347,7 @@ export function buildGroceryPlan(input: {
       status,
       picnic: record?.picnic,
       dishes: dishesByIngredient.get(item.ingredientId) ?? [],
+      ...(item.substitutions?.length ? { substitutions: item.substitutions } : {}),
     };
   });
 

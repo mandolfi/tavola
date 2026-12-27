@@ -652,14 +652,32 @@ export function inventoryTag(item: InventoryItem, today = new Date()): Inventory
   return "normal";
 }
 
-/** CR40 substitute families: cold cuts / sliced cheese at home cover
- *  the generic recipe ingredient (prosciutto crudo or mortadella cover
- *  "prosciutto" in a recipe; provolone covers sliced cheese). Declared
- *  in UI via the lot name, never silently renamed. */
-export const SUBSTITUTE_FAMILY: Record<string, string> = {
-  prosciutto: "ham", mortadella: "ham", fleischwurst: "ham",
-  salami: "ham", provolone: "gouda", emmental: "gouda", edam: "gouda",
+/** CR44 substitute families: prosciutto crudo, prosciutto cotto and
+ *  mortadella are DISTINCT ingredients end to end. A home lot may cover
+ *  a different recipe ingredient only as a declared substitution,
+ *  accounted on the true lot (never renamed to the recipe ingredient):
+ *  crudo at home can cover a cotto recipe and vice versa, mortadella
+ *  covers either prosciutto; provolone covers sliced cheese. */
+export const SUBSTITUTES: Record<string, string[]> = {
+  prosciutto: ["ham"], ham: ["prosciutto"],
+  mortadella: ["ham", "prosciutto"], fleischwurst: ["ham", "mortadella"],
+  salami: ["ham"], provolone: ["gouda"], emmental: ["gouda"], edam: ["gouda"],
 };
+export const SUBSTITUTE_FAMILY: Record<string, string> = Object.fromEntries(
+  Object.entries(SUBSTITUTES).map(([k, v]) => [k, v[0]]));
+
+/** Does this home lot cover a recipe need (exact, or declared substitute)? */
+export function lotCovers(lot: { ingredientId: string }, needId: string): boolean {
+  return lot.ingredientId === needId
+    || (SUBSTITUTES[lot.ingredientId] ?? []).includes(needId);
+}
+
+/** Lots covering a need, exact ingredient first, then earliest expiry. */
+export function lotsCovering<T extends StockLot>(lots: T[], needId: string): T[] {
+  return lots.filter((l) => lotCovers(l, needId))
+    .sort((a, b) => Number(a.ingredientId !== needId) - Number(b.ingredientId !== needId)
+      || a.days - b.days);
+}
 
 export interface StockLot {
   itemId: string;
@@ -683,11 +701,13 @@ export function stockLots(
   const lots: StockLot[] = [];
   const unmapped: InventoryItem[] = [];
   for (const item of inventory) {
-    const rawId = item.ingredientId ?? recipeIdForInventoryName(item.name);
-    const id = rawId && ingredientById.has(rawId) ? rawId
-      : rawId ? SUBSTITUTE_FAMILY[rawId] ?? recipeIdForInventoryName(item.name)
-      : recipeIdForInventoryName(item.name);
-    const def = id ? ingredientById.get(id) : undefined;
+    const rawId = item.ingredientId || recipeIdForInventoryName(item.name);
+    // CR44: keep the lot's true identity (crudo stays crudo, mortadella
+    // stays mortadella); substitution happens at allocation, declared.
+    const id = rawId ?? recipeIdForInventoryName(item.name);
+    const def = id
+      ? ingredientById.get(id) ?? ingredientById.get(SUBSTITUTE_FAMILY[id] ?? "")
+      : undefined;
     if (!id || !def) { unmapped.push(item); continue; }
     const baseQty = item.unit === "pack"
       ? item.qty * (item.packSize ?? def.packSize)
@@ -751,6 +771,10 @@ export interface InventoryCoverage {
   /** Entries still untouched after the week: "still to use". */
   stillToUse: { itemId: string; ingredientId: string; name: string; expiresOn: string }[];
   /** Buying an ingredient already sufficiently stocked (must stay 0). */
+  /** Urgent entries the plan uses, by their true name (CR44). */
+  urgentUsedItems: { itemId: string; ingredientId: string; name: string; expiresOn: string }[];
+  /** Declared substitutions: home lot X covers recipe ingredient Y. */
+  substitutions: { needId: string; lotIngredientId: string; name: string; qty: number; unit: "g" | "ml" | "pc" }[];
   duplicateBuys: number;
   /** Buying a top-up of something partially stocked. */
   topUps: number;
@@ -765,11 +789,8 @@ export function inventoryCoverage(
   recipeSource: RecipeSourceMode = "both",
 ): InventoryCoverage {
   const needed = computeNeeds(slots, persons, fixedMeals);
-  const { lots } = stockLots(inventory, today);
-  const byIngredient = new Map<string, StockLot[]>();
-  for (const lot of lots) {
-    byIngredient.set(lot.ingredientId, [...(byIngredient.get(lot.ingredientId) ?? []), lot]);
-  }
+  const { lots, unmapped } = stockLots(inventory, today);
+  const substitutions: InventoryCoverage["substitutions"] = [];
   // Allocate needs FIFO by expiry, staples assumed covered at home.
   let needEq = 0, coveredEq = 0, needEqAll = 0, coveredEqAll = 0;
   let duplicateBuys = 0, topUps = 0, shoppingItems = 0;
@@ -777,24 +798,36 @@ export function inventoryCoverage(
   for (const [id, need] of needed) {
     const def = ingredientById.get(id);
     if (!def || need <= 0) continue;
-    const stock = (byIngredient.get(id) ?? []).reduce((a, l) => a + l.qty, 0);
+    const lotsFor = lotsCovering(lots, id);
+    const stock = lotsFor.reduce((a, l) => a + l.qty, 0);
     let left = need;
-    const lotsFor = byIngredient.get(id) ?? [];
+    const takeFrom = (lot: StockLot, qty: number) => {
+      if (qty <= 0) return;
+      lot.remaining -= qty; left -= qty;
+      if (lot.ingredientId !== id) {
+        const hit = substitutions.find(
+          (x) => x.needId === id && x.lotIngredientId === lot.ingredientId);
+        if (hit) hit.qty = Math.round((hit.qty + qty) * 10) / 10;
+        else substitutions.push({
+          needId: id, lotIngredientId: lot.ingredientId, name: lot.name,
+          qty: Math.round(qty * 10) / 10, unit: def.unit,
+        });
+      }
+    };
     // CR43: share the need across urgent lots first (prosciutto cotto
     // AND crudo both enter the dish) instead of FIFO exhausting one.
-    const urgentLots = lotsFor.filter((l) => l.days <= 7);
+    const urgentLots = lotsFor.filter((l) => l.days <= 7 && (l.ingredientId === id
+        || ((id === "ham" || id === "prosciutto")
+          && (l.ingredientId === "ham" || l.ingredientId === "prosciutto"))));
     if (urgentLots.length > 1) {
       const share = need / urgentLots.length;
       for (const lot of urgentLots) {
-        const take = Math.min(left, lot.remaining, share);
-        lot.remaining -= take; left -= take;
+        takeFrom(lot, Math.min(left, lot.remaining, share));
       }
     }
     for (const lot of lotsFor) {
       if (left <= 0) break;
-      const take = Math.min(left, lot.remaining);
-      lot.remaining -= take;
-      left -= take;
+      takeFrom(lot, Math.min(left, lot.remaining));
     }
     const covered = need - left;
     needEqAll += need / def.packSize;
@@ -817,25 +850,55 @@ export function inventoryCoverage(
     itemId: l.itemId, ingredientId: l.ingredientId, name: l.name,
     tag: l.tag, expiresOn: l.expiresOn,
   });
+  // CR44: complete urgent accounting — catalogue extras / unmapped items
+  // expiring within 7 days are declared too, never silent.
+  const unmappedBrief = unmapped.map((item) => ({
+    itemId: item.id, ingredientId: item.ingredientId ?? "",
+    name: item.name, tag: inventoryTag(item, today),
+    expiresOn: item.expiresOn, days: daysUntil(item.expiresOn, today),
+  })).filter((x) => !STAPLE_IDS.has(x.ingredientId));
+  const urgentUnmapped = unmappedBrief.filter((x) => x.days <= 7);
+  const reasonFor = (ingredientId: string) =>
+    allRecipes().some((r) => recipeInSourceMode(r, recipeSource)
+      && r.ingredients.some((i) => i.id === ingredientId
+        || (SUBSTITUTES[ingredientId] ?? []).includes(i.id)))
+      ? "notChosen" as const : "noRecipe" as const;
   return {
     coveragePct: needEq > 0 ? Math.round((100 * coveredEq) / needEq) : 100,
     coveragePctWithStaples: needEqAll > 0 ? Math.round((100 * coveredEqAll) / needEqAll) : 100,
-    entriesTotal: lots.length,
+    entriesTotal: lots.length + unmapped.length,
     entriesUsed: lots.filter(used).length,
     entriesExhausted: lots.filter((l) => l.remaining <= 1e-9).length,
-    urgentTotal: urgent.length,
+    urgentTotal: urgent.length + urgentUnmapped.length,
     urgentUsed: urgent.filter(used).length,
-    toUseNow: urgent.filter((l) => !used(l) && l.tag !== "expiredCheck").map((l) => ({
-      ...brief(l),
-      // CR40: an urgent item not in the plan must say why, truthfully:
-      // no dish in the pool contains it, or dishes exist but the week's
-      // constraints (diets, frequency, fixed meals) kept it out.
-      reason: allRecipes().some((r) => recipeInSourceMode(r, recipeSource)
-        && r.ingredients.some((i) => i.id === l.ingredientId))
-        ? "notChosen" as const : "noRecipe" as const,
+    urgentUsedItems: urgent.filter(used).map((l) => ({
+      itemId: l.itemId, ingredientId: l.ingredientId, name: l.name,
+      expiresOn: l.expiresOn,
     })),
-    toCheck: lots.filter((l) => l.tag === "expiredCheck").map(brief),
-    stillToUse: lots.filter((l) => !used(l) && l.days > 7).map(brief),
+    substitutions,
+    toUseNow: [
+      ...urgent.filter((l) => !used(l) && l.tag !== "expiredCheck").map((l) => ({
+        ...brief(l), reason: reasonFor(l.ingredientId),
+      })),
+      ...urgentUnmapped.filter((x) => x.tag !== "expiredCheck").map((x) => ({
+        itemId: x.itemId, ingredientId: x.ingredientId, name: x.name,
+        tag: x.tag, expiresOn: x.expiresOn, reason: reasonFor(x.ingredientId),
+      })),
+    ],
+    toCheck: [
+      ...lots.filter((l) => l.tag === "expiredCheck").map(brief),
+      ...urgentUnmapped.filter((x) => x.tag === "expiredCheck").map((x) => ({
+        itemId: x.itemId, ingredientId: x.ingredientId, name: x.name,
+        tag: x.tag, expiresOn: x.expiresOn,
+      })),
+    ],
+    stillToUse: [
+      ...lots.filter((l) => !used(l) && l.days > 7).map(brief),
+      ...unmappedBrief.filter((x) => x.days > 7).map((x) => ({
+        itemId: x.itemId, ingredientId: x.ingredientId, name: x.name,
+        tag: x.tag, expiresOn: x.expiresOn,
+      })),
+    ],
     duplicateBuys, topUps, shoppingItems,
     stapleCheck: stapleCheck.sort((a, b) => a.ingredientId.localeCompare(b.ingredientId)),
   };
@@ -906,15 +969,13 @@ export function generatePlan(input: GenerateInput): PlanSlot[] {
     let totalScore = 0;
     // CR25 stock, consumed as the week is built (FIFO by expiry).
     const lots: StockLot[] = baseLots.map((l) => ({ ...l }));
-    const lotsByIngredient = new Map<string, StockLot[]>();
-    for (const lot of lots) {
-      lotsByIngredient.set(lot.ingredientId, [...(lotsByIngredient.get(lot.ingredientId) ?? []), lot]);
-    }
     const usableLots = (id: string, day: number) =>
-      (lotsByIngredient.get(id) ?? []).filter((l) => l.remaining > 0 && l.days >= day - 1);
+      lotsCovering(lots, id).filter((l) => l.remaining > 0 && l.days >= day - 1);
     const deductStock = (id: string, qty: number, day: number) => {
       let left = qty;
-      const urgentLots = usableLots(id, day).filter((l) => l.days <= 7);
+      const urgentLots = usableLots(id, day).filter((l) => l.days <= 7 && (l.ingredientId === id
+        || ((id === "ham" || id === "prosciutto")
+          && (l.ingredientId === "ham" || l.ingredientId === "prosciutto"))));
       if (urgentLots.length > 1) {
         const share = qty / urgentLots.length;
         for (const lot of urgentLots) {
@@ -1232,7 +1293,7 @@ export function generatePlan(input: GenerateInput): PlanSlot[] {
             // never Wed-Fri (freezer stock is exempt, it is not fresh).
             if (day >= 2 && day <= 4 && (r.ingredients.some((i) =>
               FRESH_PROTEIN_IDS.has(i.id)
-              && !(lotsByIngredient.get(i.id) ?? []).some(
+              && !lotsCovering(lots, i.id).some(
                 (l) => l.remaining > 0 && (l.location === "freezer" || l.days >= day - 1)))
               || (r.source === "custom" && (r.mainProtein === "meat" || r.mainProtein === "fish")
                 && !r.ingredients.length))) score -= 35;
@@ -1437,6 +1498,8 @@ export interface ShoppingItem {
   unit: "g" | "ml" | "pc";
   leftoverQty: number;
   category: string;
+  /** CR44 declared substitutions covering part of this need from home. */
+  substitutions?: { ingredientId: string; name: string; qty: number }[];
 }
 
 export function slotServings(slot: PlanSlot, persons: Person[]): number {
@@ -1519,16 +1582,29 @@ export function buildShoppingList(
   fixedMeals: FixedMeal[] = [],
 ): ShoppingItem[] {
   const needed = computeNeeds(slots, persons, fixedMeals);
-  const stock = new Map<string, number>();
-  for (const lot of stockLots(inventory).lots) {
-    stock.set(lot.ingredientId, (stock.get(lot.ingredientId) ?? 0) + lot.qty);
-  }
+  const lots = stockLots(inventory).lots.map((l) => ({ ...l }));
   const items: ShoppingItem[] = [];
   for (const [ingredientId, need] of needed) {
     if (STAPLE_IDS.has(ingredientId)) continue; // assumed at home (CR25)
     const def = ingredientById.get(ingredientId);
     if (!def) continue;
-    const fromInventory = Math.min(need, stock.get(ingredientId) ?? 0);
+    // CR44: allocate exact lots first, then declared substitutes,
+    // consuming the true lot so it is never double-counted.
+    let left = need;
+    const substitutions: NonNullable<ShoppingItem["substitutions"]> = [];
+    for (const lot of lotsCovering(lots, ingredientId)) {
+      if (left <= 0) break;
+      const take = Math.min(left, lot.remaining);
+      if (take <= 0) continue;
+      lot.remaining -= take; left -= take;
+      if (lot.ingredientId !== ingredientId) {
+        substitutions.push({
+          ingredientId: lot.ingredientId, name: lot.name,
+          qty: Math.round(take * 10) / 10,
+        });
+      }
+    }
+    const fromInventory = need - left;
     const toBuy = Math.max(0, need - fromInventory);
     const packs = toBuy > 0 ? Math.ceil(toBuy / def.packSize - 1e-9) : 0;
     items.push({
@@ -1541,6 +1617,7 @@ export function buildShoppingList(
       unit: def.unit,
       leftoverQty: Math.round((packs * def.packSize - toBuy) * 10) / 10,
       category: def.category,
+      ...(substitutions.length ? { substitutions } : {}),
     });
   }
   const order = ["produce", "bakery", "meatFish", "dairy", "frozen", "pantry", "drinks", "household"];
@@ -1703,7 +1780,7 @@ export function alternativesFor(
       score:
         // CR25 swaps also prefer what is already at home.
         recipe.ingredients.filter((i) =>
-          stockLots(inventory).lots.some((l) => l.ingredientId === i.id)).length * 2 +
+          stockLots(inventory).lots.some((l) => lotCovers(l, i.id))).length * 2 +
         (group.some((p) => p.diets.includes("lowMeat")) && hasMeat(recipe) ? -2.5 : 0) +
         (recipe.fastFood ? (slot.meal === "dinner" ? -8 : -2) : 0) +
         (group.length && group.every((p) => p.diets.length === 0) && hasMeat(recipe) ? 0.7 : 0) +

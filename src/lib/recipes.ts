@@ -172,6 +172,8 @@ export const INGREDIENTS: IngredientDef[] = [
   ing('ground_beef', 'Ground beef', 'Manzo macinato', 'Rinderhackfleisch', 'g', 500, 5.99, 'meatFish', [], ['meat', 'animal']),
   ing('pork_sausage', 'Bratwurst', 'Salsiccia tipo Bratwurst', 'Bratwurst', 'pc', 4, 3.99, 'meatFish', [], ['meat', 'pork', 'animal']),
   ing('ham', 'Cooked ham', 'Prosciutto cotto', 'Kochschinken', 'g', 150, 2.29, 'meatFish', [], ['meat', 'pork', 'animal']),
+  ing('prosciutto', 'Prosciutto crudo', 'Prosciutto crudo', 'Rohschinken', 'g', 100, 3.49, 'meatFish', [], ['meat', 'pork', 'animal']),
+  ing('mortadella', 'Mortadella', 'Mortadella', 'Mortadella', 'g', 150, 2.19, 'meatFish', [], ['meat', 'pork', 'animal']),
   ing('bacon', 'Bacon', 'Pancetta', 'Speck', 'g', 150, 2.49, 'meatFish', [], ['meat', 'pork', 'animal']),
   ing('salmon_fillet', 'Salmon fillet', 'Filetto di salmone', 'Lachsfilet', 'g', 500, 9.99, 'meatFish', ['fish'], ['fish', 'animal']),
   ing('cod_fillet', 'Cod fillet', 'Filetto di merluzzo', 'Kabeljaufilet', 'g', 400, 6.49, 'meatFish', ['fish'], ['fish', 'animal']),

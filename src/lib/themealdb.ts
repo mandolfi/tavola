@@ -129,7 +129,7 @@ const NAME_MAP: Record<string, string> = {
   "king prawns": "shrimp", "tiger prawns": "shrimp",
   "canned tuna": "tuna_canned", "tinned tuna": "tuna_canned",
   "chorizo": "pork_sausage", "pepperoni": "pork_sausage",
-  "prosciutto": "ham", "pancetta": "bacon", "streaky bacon": "bacon",
+  "prosciutto": "prosciutto", "pancetta": "bacon", "streaky bacon": "bacon",
   "sliced bread": "toast_bread", "white bread": "toast_bread",
   "burger buns": "bread_roll", "brioche buns": "bread_roll",
   "pitta bread": "bread_roll", "naan bread": "bread_roll",

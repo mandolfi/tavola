@@ -367,9 +367,16 @@ export default function TavolaApp({ locale, authConfigured }: { locale: Locale; 
                 {totals.reusedIngredients.map((r) => (
                   <li key={r.ingredientId}>{ingredientById.get(r.ingredientId)?.names[locale]} — {t(locale, "week.reused", { n: r.times })}</li>
                 ))}
-                {totals.expiringUsed.length > 0 && (
-                  <li>{t(locale, "week.expiringUsed", { items: totals.expiringUsed.map((id) => ingredientById.get(id)?.names[locale]).join(", ") })}</li>
+                {coverage.urgentUsedItems.length > 0 && (
+                  <li>{t(locale, "week.expiringUsed", { items: covNames(coverage.urgentUsedItems) })}</li>
                 )}
+                {coverage.substitutions.map((sub) => (
+                  <li key={`${sub.needId}-${sub.lotIngredientId}`}>{t(locale, "week.substitution", {
+                    home: ingredientById.get(sub.lotIngredientId)?.names[locale] ?? sub.name,
+                    need: ingredientById.get(sub.needId)?.names[locale] ?? sub.needId,
+                    qty: fmtQty(sub.qty, sub.unit),
+                  })}</li>
+                ))}
                 <li>{t(locale, "week.coverage", {
                   pct: coverage.coveragePct, used: coverage.entriesUsed,
                   total: coverage.entriesTotal, urgentUsed: coverage.urgentUsed,
@@ -1707,6 +1714,13 @@ function ShoppingTab({ locale, state, slots, update, goWeek }: {
       + (item.fromHome > 0 ? ` · ${t(locale, "shop.fromHome")} ${fmtQty(item.fromHome, item.unit ?? "pc")}` : "")
       + ((item.toBuy ?? 0) > 0 && item.packs != null
         ? ` · ${t(locale, "shop.buy")} ${item.packs} ${t(locale, "shop.packs")} × ${fmtQty(item.packSize ?? 1, item.unit ?? "pc")}`
+        : "")
+      + (item.substitutions?.length
+        ? item.substitutions.map((sub) => ` · ${t(locale, "week.substitution", {
+            home: ingredientById.get(sub.ingredientId)?.names[locale] ?? sub.name,
+            need: item.ingredientId ? ingredientById.get(item.ingredientId)?.names[locale] ?? item.ingredientId : "",
+            qty: fmtQty(sub.qty, item.unit ?? "pc"),
+          })}`).join("")
         : "")
       + (item.picnic?.productName ? ` · ${item.picnic.productName}` : "")
       + (item.picnic?.priceCents != null ? ` · ${eur(item.picnic.priceCents)}` : "");
