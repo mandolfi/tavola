@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
   ALL_INGREDIENTS, BREAKFAST_PRESETS, FIXED_MEAL_PRESETS, MEALS, alternativesFor,
-  buildShoppingList, compareRetailers,
+  applyInventoryEdit, buildShoppingList, compareRetailers, inventoryDisplayOrder,
   expandPresence, generatePlan, normalizePerson, planTotals, presencePattern,
   presentPersons, servingsFor,
   type BreakfastPreset, type Diet, type FixedItem, type FixedMeal,
@@ -15,7 +15,7 @@ import { RECIPES, ingredientById } from "@/lib/recipes";
 import { demoState, emptyState, normalizeState, type HouseholdState } from "@/lib/state";
 import {
   CATALOG, CATALOG_CATEGORIES, EXPIRY_BUCKETS, bucketForDate, catalogById,
-  catalogInCategory, expiryDateFor, frequentEntries, searchCatalog, subgroupOf,
+  catalogInCategory, expiryDateFor, frequentEntries, iconFor, searchCatalog,
   subgroupsInCategory,
   type CatalogCategory, type CatalogEntry, type ExpiryBucket,
 } from "@/lib/catalog";
@@ -577,6 +577,29 @@ function HomeTab({ locale, state, update }: {
   const [location, setLocation] = useState<InventoryItem["location"]>("fridge");
   const [bucket, setBucket] = useState<ExpiryBucket>("nextWeek");
   const [addedId, setAddedId] = useState<string | null>(null);
+  const [editId, setEditId] = useState<string | null>(null);
+  const [flashId, setFlashId] = useState<string | null>(null);
+  const [undo, setUndo] = useState<{ inventory: InventoryItem[]; msg: string } | null>(null);
+  const ordered = inventoryDisplayOrder(state.inventory);
+  const editItem = editId ? state.inventory.find((i) => i.id === editId) ?? null : null;
+
+  const saveEdit = (patch: Partial<InventoryItem>, next: boolean) => {
+    if (!editItem) return;
+    const prev = state.inventory;
+    const result = applyInventoryEdit(prev, editItem.id, patch);
+    const name = itemName(locale, editItem);
+    const msg = result.outcome === "removed" ? t(locale, "home.removedBanner", { name })
+      : result.outcome === "merged" ? t(locale, "home.mergedBanner", { name })
+      : t(locale, "home.updatedBanner", { name });
+    update((s) => ({ ...s, inventory: result.inventory }));
+    setUndo({ inventory: prev, msg });
+    setFlashId(result.mergedIntoId ?? (result.outcome === "updated" ? editItem.id : null));
+    if (next) {
+      const idx = ordered.findIndex((i) => i.id === editItem.id);
+      const upcoming = ordered.slice(idx + 1).find((i) => result.inventory.some((x) => x.id === i.id));
+      setEditId(upcoming?.id ?? null);
+    } else setEditId(null);
+  };
 
   const frequent = frequentEntries(state.inventory);
   const groups = category ? subgroupsInCategory(category, locale) : [];
@@ -621,7 +644,7 @@ function HomeTab({ locale, state, update }: {
     <button key={e.id} aria-pressed={entry?.id === e.id}
       className={`chip min-h-11 !px-3.5 !py-2 ${entry?.id === e.id ? "chip-on" : ""} ${addedId === e.id ? "!border-olive !bg-olive/15 font-bold" : ""}`}
       onClick={() => pick(e)}>
-      <span aria-hidden>{subgroupOf(e).icon}</span>
+      {iconFor(e) && <span aria-hidden>{iconFor(e)}</span>}
       {addedId === e.id ? "✓ " : ""}{e.names[locale]}
     </button>
   );
@@ -773,6 +796,16 @@ function HomeTab({ locale, state, update }: {
       <h2 className="mt-6 font-display text-xl text-deepgreen">
         {t(locale, "home.inStock", { n: state.inventory.length })}
       </h2>
+      {state.inventory.length > 0 && <p className="text-sm text-ink/60">{t(locale, "home.editHint")}</p>}
+      {undo && (
+        <p role="status" className="pop-in mt-3 flex flex-wrap items-center gap-3 rounded-2xl bg-olive/15 px-4 py-3 font-bold text-deepgreen ring-1 ring-olive">
+          <span>{undo.msg}</span>
+          <button className="chip min-h-11 !px-3.5 bg-white/70"
+            onClick={() => { update((s) => ({ ...s, inventory: undo.inventory })); setUndo(null); setFlashId(null); }}>
+            ↩ {t(locale, "home.undo")}
+          </button>
+        </p>
+      )}
       {(["fridge", "freezer", "pantry"] as const).map((loc) => {
         const items = state.inventory.filter((i) => i.location === loc)
           .sort((a, b) => a.expiresOn.localeCompare(b.expiresOn));
@@ -785,8 +818,10 @@ function HomeTab({ locale, state, update }: {
                 const d = daysLeft(item.expiresOn);
                 const b = item.expiryBucket ?? bucketForDate(item.expiresOn);
                 return (
-                  <li key={item.id} className={`flex flex-wrap items-center justify-between gap-2 rounded-xl px-2 py-2 ${lastAdded?.itemId === item.id ? "pop-in bg-olive/15 ring-1 ring-olive" : ""}`}>
-                    <span className="min-w-0">
+                  <li key={item.id} className={`flex flex-wrap items-center justify-between gap-2 rounded-xl px-2 py-2 ${lastAdded?.itemId === item.id || flashId === item.id ? "pop-in bg-olive/15 ring-1 ring-olive" : ""}`}>
+                    <button type="button" className="min-w-0 flex-1 py-1 text-left"
+                      aria-label={`${t(locale, "home.edit")} ${itemName(locale, item)}`}
+                      onClick={() => setEditId(item.id)}>
                       <span className="font-semibold">{itemName(locale, item)}</span>
                       <span className="ml-2 text-sm text-ink/60">
                         {item.unit === "pack" ? `${item.qty} ${t(locale, "home.packsUnit")}` : fmtQty(item.qty, item.unit)}
@@ -796,10 +831,10 @@ function HomeTab({ locale, state, update }: {
                       <span className="block text-xs text-ink/55">
                         {t(locale, `home.exp.${b}` as DictKey)} · {item.expiresOn}
                       </span>
-                    </span>
-                    <button className="chip min-h-11 !px-3.5" aria-label={`${t(locale, "home.remove")} ${itemName(locale, item)}`}
-                      onClick={() => update((s) => ({ ...s, inventory: s.inventory.filter((x) => x.id !== item.id) }))}>
-                      {t(locale, "home.remove")}
+                    </button>
+                    <button className="chip min-h-11 !px-3.5" aria-label={`${t(locale, "home.edit")} ${itemName(locale, item)}`}
+                      onClick={() => setEditId(item.id)}>
+                      ✏️ {t(locale, "home.edit")}
                     </button>
                   </li>
                 );
@@ -811,7 +846,164 @@ function HomeTab({ locale, state, update }: {
       {state.inventory.length === 0 && (
         <p className="card mt-3 p-5 text-ink/55">{t(locale, "home.empty")}</p>
       )}
+      {editItem && (
+        <InventoryEditSheet key={editItem.id} locale={locale} item={editItem}
+          progress={{ n: ordered.findIndex((i) => i.id === editItem.id) + 1, total: ordered.length }}
+          hasNext={ordered.findIndex((i) => i.id === editItem.id) < ordered.length - 1}
+          onCancel={() => setEditId(null)}
+          onSave={(patch, next) => saveEdit(patch, next)} />
+      )}
     </section>
+  );
+}
+
+/** CR9: mini popup (bottom sheet) to edit one at-home item in place —
+ *  quantity stepper, unit/packs, simplified expiry, location, plus
+ *  "Save & next" to walk through the whole list without reopening. */
+function InventoryEditSheet({ locale, item, progress, hasNext, onCancel, onSave }: {
+  locale: Locale; item: InventoryItem;
+  progress: { n: number; total: number }; hasNext: boolean;
+  onCancel: () => void;
+  onSave: (patch: Partial<InventoryItem>, next: boolean) => void;
+}) {
+  const entry = catalogById.get(item.ingredientId);
+  const baseUnit: "g" | "ml" | "pc" = entry?.unit
+    ?? (item.unit === "pack" ? "pc" : item.unit);
+  const packSize = entry?.packSize ?? item.packSize ?? 1;
+  const initialChoice: "base" | "big" | "pack" =
+    item.unit === "pack" ? "pack"
+    : (baseUnit === "g" || baseUnit === "ml") && item.qty >= 1000 ? "big" : "base";
+  const [unitChoice, setUnitChoice] = useState(initialChoice);
+  const [qty, setQty] = useState(initialChoice === "big" ? item.qty / 1000 : item.qty);
+  const [location, setLocation] = useState(item.location);
+  const initialBucket = item.expiryBucket ?? bucketForDate(item.expiresOn);
+  const [bucket, setBucket] = useState<ExpiryBucket>(initialBucket);
+  const [confirmRemove, setConfirmRemove] = useState(false);
+
+  const factor = (u: typeof unitChoice) => (u === "big" ? 1000 : u === "pack" ? packSize : 1);
+  const switchUnit = (u: typeof unitChoice) => {
+    if (u === unitChoice) return;
+    const baseAmount = qty * factor(unitChoice);
+    setQty(Math.round((baseAmount / factor(u)) * 100) / 100);
+    setUnitChoice(u);
+  };
+  const step = unitChoice === "pack" ? 0.5
+    : unitChoice === "big" ? 0.1
+    : baseUnit === "pc" ? 1
+    : qty < 200 ? 10 : 50;
+  const unitOptions = (baseUnit !== "pc"
+    ? [["base", baseUnit], ["big", baseUnit === "ml" ? "l" : "kg"], ["pack", t(locale, "home.packsUnit")]]
+    : [["base", "pc"], ["pack", t(locale, "home.packsUnit")]]) as [typeof unitChoice, string][];
+
+  const patch = (): Partial<InventoryItem> => ({
+    qty: unitChoice === "big" ? Math.round(qty * 1000) : qty,
+    unit: unitChoice === "pack" ? "pack" : baseUnit,
+    packSize: unitChoice === "pack" ? packSize : undefined,
+    location,
+    // Keep the exact date when the bucket was not touched, so duplicates
+    // with different expiries stay distinct; a new bucket re-dates it.
+    expiresOn: bucket === initialBucket ? item.expiresOn : expiryDateFor(bucket),
+    expiryBucket: bucket,
+  });
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-end justify-center bg-ink/45 sm:items-center"
+      role="dialog" aria-modal="true" aria-label={t(locale, "home.editTitle")}
+      onClick={onCancel}
+      onKeyDown={(e) => { if (e.key === "Escape") onCancel(); }}>
+      <div className="pop-in max-h-[92dvh] w-full max-w-lg overflow-y-auto rounded-t-3xl bg-cream p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] shadow-warm sm:rounded-3xl"
+        onClick={(e) => e.stopPropagation()}>
+        <div className="flex items-start justify-between gap-3">
+          <div className="min-w-0">
+            <h2 className="font-display text-2xl text-deepgreen">{itemName(locale, item)}</h2>
+            <p className="text-sm text-ink/60">
+              {t(locale, "home.editingWhich", {
+                qty: item.unit === "pack" ? `${item.qty} ${t(locale, "home.packsUnit")}` : fmtQty(item.qty, item.unit),
+                where: t(locale, `home.${item.location}` as DictKey),
+                date: item.expiresOn,
+              })}
+              {" · "}{t(locale, "home.progress", progress)}
+            </p>
+          </div>
+          <button type="button" aria-label={t(locale, "home.cancel")}
+            className="chip min-h-11 shrink-0 !px-3.5" onClick={onCancel}>✕</button>
+        </div>
+
+        <div className="mt-4 flex flex-wrap items-center gap-3">
+          <span className="text-sm font-semibold">{t(locale, "home.qty")}</span>
+          <Stepper label={t(locale, "home.qty")} value={qty} min={0} max={10000} step={step} onChange={setQty} />
+          <span className="flex flex-wrap gap-1.5" role="group" aria-label={t(locale, "home.unit")}>
+            {unitOptions.map(([u, label]) => (
+              <button key={u} type="button" aria-pressed={unitChoice === u}
+                className={`chip min-h-11 !px-3.5 ${unitChoice === u ? "chip-on" : ""}`}
+                onClick={() => switchUnit(u)}>
+                {label}
+              </button>
+            ))}
+          </span>
+        </div>
+        {qty === 0 && <p className="mt-2 text-sm font-semibold text-clay">{t(locale, "home.zeroHint")}</p>}
+
+        <div className="mt-4">
+          <span className="text-sm font-semibold">{t(locale, "home.whenExpires")}</span>
+          <div className="mt-2 grid grid-cols-2 gap-2">
+            {EXPIRY_BUCKETS.map((b) => (
+              <button key={b.id} type="button" aria-pressed={bucket === b.id}
+                className={`chip min-h-11 justify-center !px-2 !py-2 text-center !text-[13px] leading-tight ${bucket === b.id ? "chip-on" : ""}`}
+                onClick={() => setBucket(b.id)}>
+                {t(locale, `home.exp.${b.id}` as DictKey)}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="mt-4 flex flex-wrap items-center gap-2">
+          <span className="text-sm font-semibold">{t(locale, "home.where")}:</span>
+          {(["fridge", "freezer", "pantry"] as const).map((loc) => (
+            <button key={loc} type="button" aria-pressed={location === loc}
+              className={`chip min-h-11 !px-3.5 ${location === loc ? "chip-on" : ""}`}
+              onClick={() => setLocation(loc)}>
+              {t(locale, `home.${loc}` as DictKey)}
+            </button>
+          ))}
+        </div>
+
+        {confirmRemove ? (
+          <div className="mt-5 rounded-2xl bg-red-50 p-4 ring-1 ring-red-200">
+            <p className="font-bold text-red-900">{t(locale, "home.removeConfirm", { name: itemName(locale, item) })}</p>
+            <div className="mt-3 flex flex-wrap gap-2">
+              <button type="button" className="min-h-11 rounded-full bg-red-600 px-4 font-bold text-white"
+                onClick={() => onSave({ qty: 0 }, hasNext)}>
+                {t(locale, "home.removeYes")}
+              </button>
+              <button type="button" className="chip min-h-11 !px-4" onClick={() => setConfirmRemove(false)}>
+                {t(locale, "home.keep")}
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div className="mt-5 flex flex-wrap items-center gap-2">
+            <button type="button" className="chip min-h-11 !px-3.5 !text-red-800"
+              onClick={() => setConfirmRemove(true)}>
+              {t(locale, "home.remove")}
+            </button>
+            <button type="button" className="chip min-h-11 !px-4" onClick={onCancel}>
+              {t(locale, "home.cancel")}
+            </button>
+            <span className="ml-auto flex flex-wrap gap-2">
+              <button type="button" className="chip min-h-11 !px-4 font-bold" onClick={() => onSave(patch(), false)}>
+                {t(locale, "home.save")}
+              </button>
+              {hasNext && (
+                <button type="button" className="btn-primary min-h-11 !px-5 !py-2.5" onClick={() => onSave(patch(), true)}>
+                  {t(locale, "home.saveNext")} →
+                </button>
+              )}
+            </span>
+          </div>
+        )}
+      </div>
+    </div>
   );
 }
 
