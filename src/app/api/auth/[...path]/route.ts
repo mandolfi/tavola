@@ -1,42 +1,22 @@
 import { NextResponse, type NextRequest } from "next/server";
-import { auth, getSessionUser } from "@/lib/auth/server";
-import { authErrorRedirectPath, shouldInterceptAuthError } from "@/lib/auth/callback";
-import { LOCALE_COOKIE } from "@/lib/locale";
+import { auth } from "@/lib/auth/server";
 
 const handler = auth.handler();
-type RouteContext = { params: Promise<{ path: string[] }> };
+type Context = { params: Promise<{ path: string[] }> };
 
-/**
- * CR35: never show raw auth JSON to a person. A reloaded Google
- * callback (verification already consumed — Chrome Android toggling
- * "Desktop site" reloads the page) returns
- * {"error":"Verification not found",...}; browser navigations are
- * redirected to the app (session still valid) or to a clean login
- * with a "session expired" message. Fetch/API calls keep JSON.
- */
-async function handle(
-  method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE",
-  request: NextRequest,
-  context: RouteContext,
-) {
+/** A person never sees raw auth JSON: failed page loads go back to the app. */
+const handle = (method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE") => async (request: NextRequest, context: Context) => {
   const response = await handler[method](request, context);
-  if (!shouldInterceptAuthError(request.method, response.status, request.headers)) {
-    return response;
-  }
-  const user = await getSessionUser().catch(() => null);
-  const target = authErrorRedirectPath(
-    request.cookies.get(LOCALE_COOKIE)?.value,
-    Boolean(user),
-  );
-  const redirect = NextResponse.redirect(new URL(target, request.url));
-  // Preserve any cookies the auth handler set on the error response.
-  const setCookie = response.headers.get("set-cookie");
-  if (setCookie) redirect.headers.set("set-cookie", setCookie);
+  const page = request.headers.get("accept")?.includes("text/html") || request.headers.get("sec-fetch-mode") === "navigate";
+  if (response.status < 400 || !page) return response;
+  const redirect = NextResponse.redirect(new URL("/", request.url));
+  const cookie = response.headers.get("set-cookie");
+  if (cookie) redirect.headers.set("set-cookie", cookie);
   return redirect;
-}
+};
 
-export const GET = (r: NextRequest, c: RouteContext) => handle("GET", r, c);
-export const POST = (r: NextRequest, c: RouteContext) => handle("POST", r, c);
-export const PUT = (r: NextRequest, c: RouteContext) => handle("PUT", r, c);
-export const PATCH = (r: NextRequest, c: RouteContext) => handle("PATCH", r, c);
-export const DELETE = (r: NextRequest, c: RouteContext) => handle("DELETE", r, c);
+export const GET = handle("GET");
+export const POST = handle("POST");
+export const PUT = handle("PUT");
+export const PATCH = handle("PATCH");
+export const DELETE = handle("DELETE");

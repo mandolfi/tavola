@@ -2,17 +2,13 @@
 @tailwind components;
 @tailwind utilities;
 
-html { scroll-behavior: smooth; }
-body { @apply bg-cream text-ink font-body antialiased; overflow-x: clip; }
-:focus-visible { outline: 3px solid #C0562F; outline-offset: 2px; border-radius: 4px; }
-.chip { @apply inline-flex items-center gap-1 rounded-full border border-sand bg-white/70 px-3 py-1 text-sm; }
+body { @apply bg-cream text-ink antialiased; }
+:focus-visible { outline: 3px solid #C0562F; outline-offset: 2px; }
+.chip { @apply inline-flex min-h-11 items-center gap-1 rounded-full border border-sand bg-white px-3.5 text-sm; }
 .chip-on { @apply border-terracotta bg-terracotta text-white; }
-.btn-primary { @apply inline-flex items-center justify-center rounded-full bg-terracotta px-6 py-3 font-semibold text-white shadow-warm transition hover:bg-clay; }
-.btn-ghost { @apply inline-flex items-center justify-center rounded-full border border-deepgreen/30 bg-white/60 px-5 py-2.5 font-semibold text-deepgreen transition hover:bg-white; }
-.card { @apply rounded-3xl bg-white/80 shadow-warm ring-1 ring-sand; }
-.input { @apply w-full rounded-xl border border-sand bg-white px-3 py-2.5 text-base; }
-.label { @apply block text-sm font-semibold text-deepgreen mb-1; }
-
-@keyframes pop-in { 0% { transform: scale(.97); opacity: .4; } 60% { transform: scale(1.015); } 100% { transform: scale(1); opacity: 1; } }
-.pop-in { animation: pop-in .45s ease-out; }
-@media (prefers-reduced-motion: reduce) { .pop-in { animation: none; } html { scroll-behavior: auto; } }
+.btn { @apply inline-flex min-h-12 w-full items-center justify-center rounded-full bg-terracotta px-6 font-semibold text-white disabled:opacity-50; }
+.btn-ghost { @apply inline-flex min-h-12 items-center justify-center rounded-full border border-deepgreen/30 bg-white px-5 font-semibold text-deepgreen; }
+.card { @apply rounded-3xl bg-white p-4 ring-1 ring-sand; }
+.input { @apply min-h-11 w-full rounded-xl border border-sand bg-white px-3 text-base; }
+h2 { @apply font-display text-2xl text-deepgreen; }
+h3 { @apply font-semibold text-deepgreen; }

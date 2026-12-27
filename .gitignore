@@ -1,12 +1,6 @@
 node_modules/
 .next/
-.env
-.env.local
-.env.*.local
-*.tsbuildinfo
+.env*
+!.env.example
 next-env.d.ts
-.DS_Store
-screenshots/
-
-# QA screenshots stay local (text-only snapshot push)
-docs/qa/*.png
+*.tsbuildinfo
