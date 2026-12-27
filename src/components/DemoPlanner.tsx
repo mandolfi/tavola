@@ -1,0 +1,77 @@
+"use client";
+import { useMemo, useState } from "react";
+import { generatePlan, planTotals, type Locale, type Objective } from "@/lib/core";
+import { RECIPES } from "@/lib/recipes";
+import { demoState } from "@/lib/state";
+import { t, type DictKey } from "@/lib/i18n";
+
+const OBJECTIVES: Objective[] = ["zeroWaste", "lowCost", "lowCal", "balanced", "quick"];
+
+export default function DemoPlanner({ locale }: { locale: Locale }) {
+  const [objective, setObjective] = useState<Objective>("zeroWaste");
+  const demo = useMemo(() => demoState(), []);
+  const slots = useMemo(
+    () => generatePlan({
+      persons: demo.persons, inventory: demo.inventory,
+      settings: { ...demo.settings, objective, seed: 11 },
+    }),
+    [demo, objective],
+  );
+  const totals = useMemo(() => planTotals(slots, demo.persons, demo.inventory), [slots, demo]);
+  const recipeName = (id: string | null) => RECIPES.find((r) => r.id === id)?.names[locale] ?? "—";
+
+  return (
+    <div className="card p-5 sm:p-8" data-testid="demo-planner">
+      <h2 className="font-display text-3xl text-deepgreen">{t(locale, "demo.title")}</h2>
+      <p className="mt-2 max-w-2xl text-ink/75">{t(locale, "demo.sub")}</p>
+      <div className="mt-5 flex flex-wrap gap-2" role="group" aria-label={t(locale, "demo.title")}>
+        {OBJECTIVES.map((o) => (
+          <button key={o} onClick={() => setObjective(o)}
+            className={`chip ${objective === o ? "chip-on" : ""}`} aria-pressed={objective === o}>
+            {t(locale, `objective.${o}` as DictKey)}
+          </button>
+        ))}
+      </div>
+      <div className="mt-6 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="rounded-2xl bg-parchment p-4">
+          <div className="text-sm text-ink/60">{t(locale, "demo.total")}</div>
+          <div className="font-display text-3xl text-terracotta" data-testid="demo-total">€{totals.estCost.toFixed(2)}</div>
+        </div>
+        <div className="rounded-2xl bg-parchment p-4">
+          <div className="text-sm text-ink/60">{t(locale, "demo.kcal")}</div>
+          <div className="font-display text-3xl text-deepgreen" data-testid="demo-kcal">{totals.avgKcalPerPersonDay}</div>
+        </div>
+        <div className="rounded-2xl bg-parchment p-4">
+          <div className="text-sm text-ink/60">{t(locale, "demo.leftovers")}</div>
+          <div className="font-display text-3xl text-deepgreen">{totals.leftoverMeals}</div>
+        </div>
+        <div className="rounded-2xl bg-parchment p-4">
+          <div className="text-sm text-ink/60">{t(locale, "demo.veg")}</div>
+          <div className="font-display text-3xl text-deepgreen">{totals.vegetarianDinners}</div>
+        </div>
+      </div>
+      <div className="mt-6 grid gap-3 md:grid-cols-7">
+        {[0, 1, 2, 3, 4, 5, 6].map((day) => (
+          <div key={day} className="rounded-2xl bg-white p-3 ring-1 ring-sand">
+            <div className="text-xs font-bold uppercase tracking-wide text-olive">
+              {t(locale, `day.${day}` as DictKey)}
+            </div>
+            {(["lunch", "dinner"] as const).map((meal) => {
+              const slot = slots.find((s) => s.day === day && s.meal === meal);
+              return (
+                <div key={meal} className="mt-2">
+                  <div className="text-[11px] uppercase text-ink/50">{t(locale, `meal.${meal}` as DictKey)}</div>
+                  <div className="text-sm font-medium leading-snug">
+                    {slot?.skipped ? t(locale, "meal.out") : recipeName(slot?.recipeId ?? null)}
+                    {slot?.leftover ? ` · ${t(locale, "meal.leftover")}` : ""}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        ))}
+      </div>
+      <p className="mt-4 text-sm text-ink/55">{t(locale, "demo.estimated")}</p>
+    </div>
+  );
+}

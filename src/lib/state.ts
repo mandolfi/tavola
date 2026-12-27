@@ -1,0 +1,83 @@
+import type { InventoryItem, Person, PlanSettings, PlanSlot } from "./core";
+
+export interface HouseholdState {
+  householdName: string;
+  inviteCode: string;
+  role: "owner" | "member";
+  persons: Person[];
+  inventory: InventoryItem[];
+  settings: PlanSettings;
+  slots: PlanSlot[];
+  accepted: boolean;
+  customItems: { id: string; name: string; qty: number }[];
+  checked: string[];
+  packOverrides: Record<string, number>;
+  onboarded: boolean;
+}
+
+function isoPlus(days: number): string {
+  const d = new Date();
+  d.setDate(d.getDate() + days);
+  return d.toISOString().slice(0, 10);
+}
+
+const allHome: Person["presence"] = {
+  breakfast: [true, true], lunch: [true, true], dinner: [true, true], snack: [false, true],
+};
+
+/** Generic demo family — no real person's data. */
+export function demoState(): HouseholdState {
+  const persons: Person[] = [
+    { id: "p1", name: "Anna (demo)", age: 38, likes: ["tomato", "spaghetti"], dislikes: [], diets: ["lowMeat"], allergies: [], presence: structuredClone(allHome) },
+    { id: "p2", name: "Ben (demo)", age: 40, likes: [], dislikes: ["mushroom"], diets: ["highProtein"], allergies: [], presence: structuredClone(allHome) },
+    {
+      id: "p3", name: "Mia (demo)", age: 9, likes: ["spaghetti"], dislikes: ["spinach"], diets: [], allergies: [],
+      presence: { breakfast: [true, true], lunch: [false, true], dinner: [true, true], snack: [true, true] },
+    },
+    {
+      id: "p4", name: "Leo (demo)", age: 6, likes: [], dislikes: [], diets: [], allergies: [],
+      presence: { breakfast: [true, true], lunch: [false, true], dinner: [true, true], snack: [true, true] },
+    },
+  ];
+  const inventory: InventoryItem[] = [
+    { id: "i1", ingredientId: "chicken_breast", name: "Chicken breast", qty: 400, unit: "g", location: "fridge", expiresOn: isoPlus(1) },
+    { id: "i2", ingredientId: "spinach", name: "Spinach", qty: 200, unit: "g", location: "fridge", expiresOn: isoPlus(2) },
+    { id: "i3", ingredientId: "yogurt_greek", name: "Yogurt", qty: 500, unit: "g", location: "fridge", expiresOn: isoPlus(3) },
+    { id: "i4", ingredientId: "spaghetti", name: "Spaghetti", qty: 500, unit: "g", location: "pantry", expiresOn: isoPlus(90) },
+    { id: "i5", ingredientId: "canned_tomato", name: "Canned tomatoes", qty: 400, unit: "g", location: "pantry", expiresOn: isoPlus(60) },
+    { id: "i6", ingredientId: "frozen_peas", name: "Frozen peas", qty: 300, unit: "g", location: "freezer", expiresOn: isoPlus(45) },
+  ];
+  return {
+    householdName: "Demo household",
+    inviteCode: "DEMO-" + Math.random().toString(36).slice(2, 8).toUpperCase(),
+    role: "owner",
+    persons,
+    inventory,
+    settings: { objective: "zeroWaste", budget: 140, maxWeekdayMinutes: 40, vegetarianDays: 2, includeSnack: false, seed: 7 },
+    slots: [],
+    accepted: false,
+    customItems: [],
+    checked: [],
+    packOverrides: {},
+    onboarded: true,
+  };
+}
+
+export function emptyState(): HouseholdState {
+  return {
+    householdName: "",
+    inviteCode: "",
+    role: "owner",
+    persons: [
+      { id: "p1", name: "", age: 35, likes: [], dislikes: [], diets: [], allergies: [], presence: structuredClone(allHome) },
+    ],
+    inventory: [],
+    settings: { objective: "balanced", budget: null, maxWeekdayMinutes: 40, vegetarianDays: 1, includeSnack: false, seed: 1 },
+    slots: [],
+    accepted: false,
+    customItems: [],
+    checked: [],
+    packOverrides: {},
+    onboarded: false,
+  };
+}

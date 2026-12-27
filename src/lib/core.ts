@@ -1,0 +1,548 @@
+import { INGREDIENTS, RECIPES, ingredientById, type Recipe } from "./recipes";
+
+export type Locale = "en" | "it" | "de";
+export type MealType = "breakfast" | "lunch" | "dinner" | "snack";
+export type Objective = "zeroWaste" | "lowCost" | "lowCal" | "balanced" | "quick";
+export type Diet =
+  | "vegan" | "vegetarian" | "lowMeat" | "glutenFree" | "lowCal"
+  | "highProtein" | "lactoseFree" | "halal" | "kosher";
+export type Location = "fridge" | "freezer" | "pantry";
+
+export interface Person {
+  id: string;
+  name: string;
+  age: number;
+  likes: string[];      // ingredient ids or free-text tokens
+  dislikes: string[];   // ingredient ids or free-text tokens
+  diets: Diet[];
+  allergies: string[];  // allergen keys: gluten, milk, egg, nuts, soy, fish, shellfish, sesame, peanut
+  /** presence[meal] = [weekday, weekend] */
+  presence: Record<MealType, [boolean, boolean]>;
+}
+
+export interface InventoryItem {
+  id: string;
+  ingredientId: string; // catalog id, or "" for free text
+  name: string;
+  qty: number;
+  unit: "g" | "ml" | "pc";
+  location: Location;
+  expiresOn: string; // ISO date yyyy-mm-dd
+}
+
+export interface PlanSlot {
+  day: number; // 0 Mon .. 6 Sun
+  meal: MealType;
+  recipeId: string | null;
+  locked: boolean;
+  skipped: boolean; // eating out / skip
+  servingsOverride: number | null;
+  leftover: boolean; // this lunch is leftovers from previous dinner
+}
+
+export interface PlanSettings {
+  objective: Objective;
+  budget: number | null;
+  maxWeekdayMinutes: number;
+  vegetarianDays: number;
+  includeSnack: boolean;
+  seed: number;
+}
+
+export const MEALS: MealType[] = ["breakfast", "lunch", "dinner", "snack"];
+
+export function adultEquivalent(age: number): number {
+  if (age < 4) return 0.4;
+  if (age < 7) return 0.55;
+  if (age < 11) return 0.7;
+  if (age < 15) return 0.85;
+  return 1;
+}
+
+export function presentPersons(persons: Person[], day: number, meal: MealType): Person[] {
+  const weekend = day >= 5;
+  return persons.filter((p) => p.presence[meal][weekend ? 1 : 0]);
+}
+
+export function servingsFor(persons: Person[], day: number, meal: MealType): number {
+  const sum = presentPersons(persons, day, meal).reduce(
+    (acc, p) => acc + adultEquivalent(p.age) * (p.diets.includes("lowCal") ? 0.85 : 1),
+    0,
+  );
+  return Math.round(sum * 100) / 100;
+}
+
+export function recipeIngredientTags(recipe: Recipe): Set<string> {
+  const tags = new Set<string>();
+  for (const ing of recipe.ingredients) {
+    const def = ingredientById.get(ing.id);
+    def?.tags.forEach((t) => tags.add(t));
+  }
+  return tags;
+}
+
+export function recipeAllergens(recipe: Recipe): Set<string> {
+  const out = new Set<string>();
+  for (const ing of recipe.ingredients) {
+    ingredientById.get(ing.id)?.allergens.forEach((a) => out.add(a));
+  }
+  return out;
+}
+
+export function isVegetarian(recipe: Recipe): boolean {
+  const t = recipeIngredientTags(recipe);
+  return !t.has("meat") && !t.has("fish") && !t.has("shellfish");
+}
+export function isVegan(recipe: Recipe): boolean {
+  const t = recipeIngredientTags(recipe);
+  return !t.has("animal") && !t.has("meat") && !t.has("fish") && !t.has("dairy") && !t.has("egg") && !t.has("honey");
+}
+export function hasMeat(recipe: Recipe): boolean {
+  return recipeIngredientTags(recipe).has("meat");
+}
+
+function tokenMatchesIngredient(token: string, ingredientId: string): boolean {
+  const def = ingredientById.get(ingredientId);
+  if (!def) return false;
+  const tok = token.trim().toLowerCase();
+  if (!tok) return false;
+  if (tok === ingredientId) return true;
+  return Object.values(def.names).some((n) => n.toLowerCase().includes(tok));
+}
+
+/** Hard constraints from the whole household: diets, allergies, dislikes. */
+export function recipeAllowed(recipe: Recipe, persons: Person[]): boolean {
+  const tags = recipeIngredientTags(recipe);
+  const allergens = recipeAllergens(recipe);
+  const diets = new Set(persons.flatMap((p) => p.diets));
+  if (diets.has("vegan") && !isVegan(recipe)) return false;
+  if (diets.has("vegetarian") && !isVegetarian(recipe)) return false;
+  if (diets.has("glutenFree") && (tags.has("gluten") || allergens.has("gluten"))) return false;
+  if (diets.has("lactoseFree") && tags.has("dairy")) return false;
+  if (diets.has("halal") && (tags.has("pork") || tags.has("alcohol"))) return false;
+  if (diets.has("kosher")) {
+    if (tags.has("pork") || tags.has("shellfish")) return false;
+    if (tags.has("meat") && tags.has("dairy")) return false;
+  }
+  for (const p of persons) {
+    for (const a of p.allergies) if (allergens.has(a)) return false;
+    for (const d of p.dislikes) {
+      if (recipe.ingredients.some((i) => tokenMatchesIngredient(d, i.id))) return false;
+    }
+  }
+  return true;
+}
+
+/** Approx ingredient cost per adult-equivalent serving, pack-price based. */
+export function recipeCostPerServing(recipe: Recipe): number {
+  let cost = 0;
+  for (const ing of recipe.ingredients) {
+    const def = ingredientById.get(ing.id);
+    if (!def) continue;
+    cost += (ing.qty / def.packSize) * def.packPrice;
+  }
+  return cost;
+}
+
+function mulberry32(seed: number) {
+  let a = seed >>> 0;
+  return () => {
+    a |= 0; a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+const KCAL_TARGET: Record<MealType, number> = {
+  breakfast: 380, lunch: 550, dinner: 620, snack: 160,
+};
+
+interface Weights { reuse: number; expiry: number; cost: number; kcal: number; variety: number; time: number; protein: number }
+const WEIGHTS: Record<Objective, Weights> = {
+  zeroWaste: { reuse: 3.2, expiry: 7, cost: 0.6, kcal: 0.15, variety: 0.8, time: 0.4, protein: 0.4 },
+  lowCost:   { reuse: 2.2, expiry: 2.5, cost: 4.5, kcal: 0.1, variety: 0.7, time: 0.3, protein: 0.2 },
+  lowCal:    { reuse: 1.0, expiry: 1.5, cost: 0.5, kcal: 5.0, variety: 1.0, time: 0.3, protein: 0.8 },
+  balanced:  { reuse: 1.6, expiry: 2.5, cost: 1.2, kcal: 0.8, variety: 2.2, time: 0.6, protein: 0.8 },
+  quick:     { reuse: 1.2, expiry: 2.0, cost: 0.8, kcal: 0.4, variety: 1.0, time: 4.0, protein: 0.4 },
+};
+
+export interface GenerateInput {
+  persons: Person[];
+  inventory: InventoryItem[];
+  settings: PlanSettings;
+  existing?: PlanSlot[]; // locked/skipped slots are preserved
+  today?: Date;
+}
+
+function daysUntil(dateIso: string, today: Date): number {
+  const d = new Date(dateIso + "T12:00:00");
+  return Math.round((d.getTime() - today.getTime()) / 86400000);
+}
+
+export function generatePlan(input: GenerateInput): PlanSlot[] {
+  const { persons, inventory, settings } = input;
+  const today = input.today ?? new Date();
+  const w = WEIGHTS[settings.objective];
+  const vegDaySet = new Set([1, 3, 5, 0, 2, 4, 6].slice(0, settings.vegetarianDays));
+  const lowMeat = persons.some((p) => p.diets.includes("lowMeat"));
+  const highProtein = persons.some((p) => p.diets.includes("highProtein"));
+  const likes = persons.flatMap((p) => p.likes);
+
+  const expiring = new Map<string, number>(); // ingredientId -> urgency 0..1
+  for (const item of inventory) {
+    if (!item.ingredientId) continue;
+    const d = daysUntil(item.expiresOn, today);
+    const urgency = d <= 0 ? 1 : d <= 2 ? 0.9 : d <= 5 ? 0.6 : d <= 10 ? 0.3 : 0.1;
+    expiring.set(item.ingredientId, Math.max(expiring.get(item.ingredientId) ?? 0, urgency));
+  }
+
+  const meals: MealType[] = settings.includeSnack
+    ? ["breakfast", "lunch", "snack", "dinner"]
+    : ["breakfast", "lunch", "dinner"];
+
+  const preserved = new Map<string, PlanSlot>();
+  for (const s of input.existing ?? []) {
+    if (s.locked || s.skipped) preserved.set(`${s.day}-${s.meal}`, s);
+  }
+
+  let best: { slots: PlanSlot[]; score: number } | null = null;
+  const iterations = 36;
+
+  for (let iter = 0; iter < iterations; iter++) {
+    const rand = mulberry32(settings.seed * 1000 + iter * 7919);
+    const slots: PlanSlot[] = [];
+    const usedIngredients = new Map<string, number>();
+    const usedRecipes = new Map<string, number>();
+    let meatDinners = 0;
+    let prevDinner: Recipe | null = null;
+    let prevProtein = "";
+    let prevCuisine = "";
+    let totalScore = 0;
+
+    const noteUse = (r: Recipe) => {
+      usedRecipes.set(r.id, (usedRecipes.get(r.id) ?? 0) + 1);
+      for (const i of r.ingredients) usedIngredients.set(i.id, (usedIngredients.get(i.id) ?? 0) + 1);
+    };
+
+    for (let day = 0; day < 7; day++) {
+      for (const meal of meals) {
+        const key = `${day}-${meal}`;
+        const keep = preserved.get(key);
+        if (keep) {
+          slots.push({ ...keep });
+          const r = RECIPES.find((x) => x.id === keep.recipeId);
+          if (r) { noteUse(r); if (meal === "dinner") { prevDinner = r; if (hasMeat(r)) meatDinners++; } }
+          continue;
+        }
+        const servings = servingsFor(persons, day, meal);
+        if (servings <= 0) {
+          slots.push({ day, meal, recipeId: null, locked: false, skipped: true, servingsOverride: null, leftover: false });
+          continue;
+        }
+        // Planned leftovers: yesterday's dinner becomes today's lunch.
+        if (
+          meal === "lunch" && prevDinner?.leftover && day > 0 &&
+          (settings.objective === "zeroWaste" || settings.objective === "lowCost") &&
+          rand() < (settings.objective === "zeroWaste" ? 0.85 : 0.55)
+        ) {
+          slots.push({ day, meal, recipeId: prevDinner.id, locked: false, skipped: false, servingsOverride: null, leftover: true });
+          totalScore += 2.5 * w.reuse;
+          continue;
+        }
+
+        let candidates = RECIPES.filter(
+          (r) => r.mealTypes.includes(meal) && recipeAllowed(r, persons),
+        );
+        if (vegDaySet.has(day) && (meal === "lunch" || meal === "dinner")) {
+          const veg = candidates.filter(isVegetarian);
+          if (veg.length) candidates = veg;
+        }
+        if (day < 5 && meal !== "breakfast") {
+          const fast = candidates.filter((r) => r.minutes <= settings.maxWeekdayMinutes);
+          if (fast.length >= 3) candidates = fast;
+        }
+        if (!candidates.length) {
+          slots.push({ day, meal, recipeId: null, locked: false, skipped: true, servingsOverride: null, leftover: false });
+          continue;
+        }
+
+        let chosen: Recipe | null = null;
+        let chosenScore = -Infinity;
+        for (const r of candidates) {
+          let score = rand() * 1.6; // jitter for candidate-plan diversity
+          // ingredient reuse across the week
+          let reuse = 0;
+          for (const i of r.ingredients) if (usedIngredients.has(i.id)) reuse++;
+          score += w.reuse * (reuse / Math.max(1, r.ingredients.length)) * 2;
+          // use what expires first
+          let expiry = 0;
+          for (const i of r.ingredients) expiry += expiring.get(i.id) ?? 0;
+          score += w.expiry * expiry;
+          // cost
+          score -= w.cost * recipeCostPerServing(r);
+          // calories vs target
+          const kcalDev = Math.abs(r.kcal - KCAL_TARGET[meal]) / KCAL_TARGET[meal];
+          score -= w.kcal * kcalDev * 3;
+          if (settings.objective === "lowCal") score -= Math.max(0, r.kcal - KCAL_TARGET[meal]) / 90;
+          // variety
+          score -= w.variety * (usedRecipes.get(r.id) ?? 0) * 2.2;
+          if (r.mainProtein === prevProtein && meal === "dinner") score -= w.variety * 0.9;
+          if (r.cuisine === prevCuisine && meal === "dinner") score -= w.variety * 0.5;
+          // time
+          score -= w.time * (r.minutes / 30);
+          // protein preference
+          if (highProtein) score += w.protein * (r.protein / 25);
+          // likes
+          for (const like of likes) {
+            if (r.ingredients.some((i) => tokenMatchesIngredient(like, i.id))) score += 0.8;
+          }
+          if (r.kidFriendly && persons.some((p) => p.age < 13)) score += 0.5;
+          // low-meat cap
+          if (meal === "dinner" && hasMeat(r)) {
+            if (lowMeat && meatDinners >= 3) score -= 8;
+            else if (lowMeat) score -= 1.2;
+          }
+          if (score > chosenScore) { chosenScore = score; chosen = r; }
+        }
+        const r = chosen!;
+        slots.push({ day, meal, recipeId: r.id, locked: false, skipped: false, servingsOverride: null, leftover: false });
+        noteUse(r);
+        totalScore += chosenScore;
+        if (meal === "dinner") {
+          prevDinner = r; prevProtein = r.mainProtein; prevCuisine = r.cuisine;
+          if (hasMeat(r)) meatDinners++;
+        }
+      }
+    }
+
+    // Budget pressure on the whole candidate plan (estimated pack cost).
+    if (settings.budget) {
+      const list = buildShoppingList(slots, persons, inventory);
+      const cost = list.reduce((a, i) => a + i.estCost, 0);
+      if (cost > settings.budget) totalScore -= (cost - settings.budget) * 0.35;
+    }
+
+    if (!best || totalScore > best.score) best = { slots, score: totalScore };
+  }
+  return best!.slots;
+}
+
+export interface ShoppingItem {
+  ingredientId: string;
+  needed: number;
+  fromInventory: number;
+  toBuy: number;
+  packs: number;
+  packSize: number;
+  unit: "g" | "ml" | "pc";
+  estCost: number;
+  leftoverQty: number;
+  category: string;
+}
+
+export function slotServings(slot: PlanSlot, persons: Person[]): number {
+  if (slot.skipped || !slot.recipeId) return 0;
+  return slot.servingsOverride ?? servingsFor(persons, slot.day, slot.meal);
+}
+
+export function buildShoppingList(
+  slots: PlanSlot[],
+  persons: Person[],
+  inventory: InventoryItem[],
+): ShoppingItem[] {
+  const needed = new Map<string, number>();
+  for (const slot of slots) {
+    const servings = slotServings(slot, persons);
+    if (!servings || !slot.recipeId) continue;
+    const recipe = RECIPES.find((r) => r.id === slot.recipeId);
+    if (!recipe) continue;
+    for (const ing of recipe.ingredients) {
+      needed.set(ing.id, (needed.get(ing.id) ?? 0) + ing.qty * servings);
+    }
+  }
+  const stock = new Map<string, number>();
+  for (const item of inventory) {
+    if (!item.ingredientId) continue;
+    const def = ingredientById.get(item.ingredientId);
+    if (!def || def.unit !== item.unit) continue;
+    stock.set(item.ingredientId, (stock.get(item.ingredientId) ?? 0) + item.qty);
+  }
+  const items: ShoppingItem[] = [];
+  for (const [ingredientId, need] of needed) {
+    const def = ingredientById.get(ingredientId);
+    if (!def) continue;
+    const fromInventory = Math.min(need, stock.get(ingredientId) ?? 0);
+    const toBuy = Math.max(0, need - fromInventory);
+    const packs = toBuy > 0 ? Math.ceil(toBuy / def.packSize - 1e-9) : 0;
+    items.push({
+      ingredientId,
+      needed: Math.round(need),
+      fromInventory: Math.round(fromInventory),
+      toBuy: Math.round(toBuy),
+      packs,
+      packSize: def.packSize,
+      unit: def.unit,
+      estCost: Math.round(packs * def.packPrice * 100) / 100,
+      leftoverQty: Math.round(packs * def.packSize - toBuy),
+      category: def.category,
+    });
+  }
+  const order = ["produce", "bakery", "meatFish", "dairy", "frozen", "pantry", "drinks", "household"];
+  return items.sort(
+    (a, b) => order.indexOf(a.category) - order.indexOf(b.category) || a.ingredientId.localeCompare(b.ingredientId),
+  );
+}
+
+export interface PlanTotals {
+  estCost: number;
+  avgKcalPerPersonDay: number;
+  totalMinutes: number;
+  leftoverMeals: number;
+  vegetarianDinners: number;
+  reusedIngredients: { ingredientId: string; times: number }[];
+  expiringUsed: string[];
+  wasteQty: number;
+}
+
+export function planTotals(slots: PlanSlot[], persons: Person[], inventory: InventoryItem[]): PlanTotals {
+  const list = buildShoppingList(slots, persons, inventory);
+  const estCost = list.reduce((a, i) => a + i.estCost, 0);
+  let kcalWeighted = 0;
+  let servingsTotal = 0;
+  let totalMinutes = 0;
+  let leftoverMeals = 0;
+  let vegetarianDinners = 0;
+  const ingredientUse = new Map<string, number>();
+  for (const slot of slots) {
+    if (!slot.recipeId || slot.skipped) continue;
+    const recipe = RECIPES.find((r) => r.id === slot.recipeId);
+    if (!recipe) continue;
+    const servings = slotServings(slot, persons);
+    kcalWeighted += recipe.kcal * servings;
+    servingsTotal += servings;
+    if (!slot.leftover) totalMinutes += recipe.minutes;
+    if (slot.leftover) leftoverMeals++;
+    if (slot.meal === "dinner" && isVegetarian(recipe)) vegetarianDinners++;
+    for (const i of recipe.ingredients) ingredientUse.set(i.id, (ingredientUse.get(i.id) ?? 0) + 1);
+  }
+  const adultEqTotal = persons.reduce((a, p) => a + adultEquivalent(p.age), 0) || 1;
+  const expiringIds = new Set(inventory.filter((i) => i.ingredientId).map((i) => i.ingredientId));
+  return {
+    estCost: Math.round(estCost * 100) / 100,
+    avgKcalPerPersonDay: Math.round(kcalWeighted / adultEqTotal / 7),
+    totalMinutes,
+    leftoverMeals,
+    vegetarianDinners,
+    reusedIngredients: [...ingredientUse.entries()]
+      .filter(([, n]) => n >= 3)
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 5)
+      .map(([ingredientId, times]) => ({ ingredientId, times })),
+    expiringUsed: [...expiringIds].filter((id) => ingredientUse.has(id)).slice(0, 6),
+    wasteQty: list.reduce((a, i) => a + (i.unit === "pc" ? 0 : i.leftoverQty), 0),
+  };
+}
+
+/* ---------------- Retailers (estimated until live integration) ---------------- */
+
+export type RetailerId = "picnic" | "knuspr" | "rewe";
+export interface RetailerDef {
+  id: RetailerId;
+  name: string;
+  priceFactor: number;
+  deliveryFee: number;
+  minOrder: number;
+  integration: "official-mcp" | "none";
+}
+/** Estimated assumptions for comparison only — NOT live prices. See docs/PRD.md. */
+export const RETAILERS: RetailerDef[] = [
+  { id: "picnic", name: "Picnic", priceFactor: 0.98, deliveryFee: 0, minOrder: 35, integration: "none" },
+  { id: "knuspr", name: "Knuspr", priceFactor: 1.06, deliveryFee: 4.9, minOrder: 50, integration: "official-mcp" },
+  { id: "rewe", name: "REWE", priceFactor: 1.0, deliveryFee: 5.9, minOrder: 50, integration: "none" },
+];
+
+function hashCode(s: string): number {
+  let h = 0;
+  for (let i = 0; i < s.length; i++) h = (Math.imul(h, 31) + s.charCodeAt(i)) | 0;
+  return Math.abs(h);
+}
+
+/** Deterministic per-item price variation so split-cart math is meaningful. */
+export function retailerItemPrice(item: ShoppingItem, retailer: RetailerDef): number {
+  const variation = 1 + ((hashCode(item.ingredientId + retailer.id) % 9) - 4) / 100; // ±4%
+  return Math.round(item.estCost * retailer.priceFactor * variation * 100) / 100;
+}
+
+export interface CartComparison {
+  retailer: RetailerDef;
+  itemsTotal: number;
+  deliveryFee: number;
+  total: number;
+  belowMinBy: number;
+}
+export interface ComparisonResult {
+  carts: CartComparison[];
+  cheapest: RetailerId;
+  split: { pair: [RetailerId, RetailerId]; total: number; savesVsCheapest: number } | null;
+}
+
+export function compareRetailers(items: ShoppingItem[]): ComparisonResult {
+  const buyable = items.filter((i) => i.packs > 0);
+  const carts = RETAILERS.map((retailer) => {
+    const itemsTotal = Math.round(buyable.reduce((a, i) => a + retailerItemPrice(i, retailer), 0) * 100) / 100;
+    return {
+      retailer,
+      itemsTotal,
+      deliveryFee: retailer.deliveryFee,
+      total: Math.round((itemsTotal + retailer.deliveryFee) * 100) / 100,
+      belowMinBy: Math.max(0, Math.round((retailer.minOrder - itemsTotal) * 100) / 100),
+    };
+  });
+  const cheapest = [...carts].sort((a, b) => a.total - b.total)[0];
+  let split: ComparisonResult["split"] = null;
+  for (let i = 0; i < RETAILERS.length; i++) {
+    for (let j = i + 1; j < RETAILERS.length; j++) {
+      const a = RETAILERS[i], b = RETAILERS[j];
+      const itemsTotal = buyable.reduce(
+        (acc, item) => acc + Math.min(retailerItemPrice(item, a), retailerItemPrice(item, b)),
+        0,
+      );
+      const total = Math.round((itemsTotal + a.deliveryFee + b.deliveryFee) * 100) / 100;
+      if (!split || total < split.total) {
+        split = { pair: [a.id, b.id], total, savesVsCheapest: Math.round((cheapest.total - total) * 100) / 100 };
+      }
+    }
+  }
+  if (split && split.savesVsCheapest <= 0) split = null;
+  return { carts, cheapest: cheapest.retailer.id, split };
+}
+
+export function alternativesFor(
+  slot: PlanSlot,
+  persons: Person[],
+  settings: PlanSettings,
+  limit = 4,
+): { recipe: Recipe; costDelta: number; kcalDelta: number }[] {
+  const current = RECIPES.find((r) => r.id === slot.recipeId);
+  const servings = slotServings(slot, persons) || 1;
+  return RECIPES.filter(
+    (r) => r.mealTypes.includes(slot.meal) && r.id !== slot.recipeId && recipeAllowed(r, persons),
+  )
+    .map((recipe) => ({
+      recipe,
+      costDelta: Math.round((recipeCostPerServing(recipe) - (current ? recipeCostPerServing(current) : 0)) * servings * 100) / 100,
+      kcalDelta: recipe.kcal - (current?.kcal ?? 0),
+      score:
+        (settings.objective === "lowCost" ? -recipeCostPerServing(recipe) * 3 : 0) +
+        (settings.objective === "lowCal" ? -recipe.kcal / 80 : 0) +
+        (settings.objective === "quick" ? -recipe.minutes / 10 : 0) -
+        recipe.minutes / 60,
+    }))
+    .sort((a, b) => b.score - a.score)
+    .slice(0, limit)
+    .map(({ recipe, costDelta, kcalDelta }) => ({ recipe, costDelta, kcalDelta }));
+}
+
+export const ALL_INGREDIENTS = INGREDIENTS;
+export const ALL_RECIPES = RECIPES;
