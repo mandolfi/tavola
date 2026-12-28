@@ -107,7 +107,7 @@ describe("CR40 inventory first with the household book", () => {
   }, 120000);
 });
 
-describe("CR40 urgent fridge items (Marco screenshot)", () => {
+describe("CR40 urgent fridge items (the user screenshot)", () => {
   it("milk, eggs, mortadella, mandarins, prosciutto, provolone: used or declared with reason", () => {
     const inv = (id: string, ingredientId: string, name: string, qty: number,
       unit: "g" | "ml" | "pc", expiresOn: string) => ({

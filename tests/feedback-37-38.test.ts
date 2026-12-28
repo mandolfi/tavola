@@ -18,7 +18,7 @@ const slot = (day: number, meal: PlanSlot["meal"], recipeId: string,
 });
 
 function squagliettosoPlan(personIds: string[]): PlanSlot[] {
-  // Marco's screenshot: Friday lunch leftovers of a dish never cooked.
+  // the reported screenshot: Friday lunch leftovers of a dish never cooked.
   return [
     slot(3, "dinner", "generic-thu-dinner", personIds),
     slot(4, "lunch", "squagliettoso", personIds, {

@@ -1,5 +1,5 @@
 /** Tavola brand mark: dark-green ring, cream ring, terracotta centre.
- * Colours/proportions sampled from Marco's reference image (CR37). */
+ * Colours/proportions sampled from the reported reference image (CR37). */
 export default function TavolaLogo({ className = "h-9 w-9" }: { className?: string }) {
   return (
     <svg viewBox="0 0 100 100" className={className} aria-hidden="true" focusable="false">

@@ -877,3 +877,11 @@ export const RECIPES: Recipe[] = [
     ['Tomate auf das Toastbrot streichen, Mozzarella darauf.', 'Bei 200°C backen, bis der Käse blubbert.','Eine Minute abkühlen lassen und servieren.'],
     false, true),
 ];
+
+/** Local dishes that clearly take more than 40 minutes (our own estimate,
+ *  never shown as minutes): kept for the weekend. */
+export const LONG_RECIPES = new Set([
+  "homemade-veggie-pizza", "eggplant-parmigiana", "spinach-ricotta-pasta-bake", "tuna-pea-pasta-bake",
+  "cheesy-potato-bake", "roast-chicken-potatoes", "spinach-feta-quiche", "kartoffelpuffer-apple",
+  "lentil-stew-sausage", "mini-meatballs-mash", "turkey-schnitzel-potato-salad", "chicken-paprikash-rice",
+]);

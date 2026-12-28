@@ -17,8 +17,8 @@ const inv = (id: string, ingredientId: string, name: string, qty: number,
   expiresOn, expiryBucket: "thisWeek",
 });
 
-/** Marco's real fridge (CR44): crudo 1kg, NO cotto, mortadella, milk, eggs. */
-const marcoFridge: InventoryItem[] = [
+/** the reported real fridge (CR44): crudo 1kg, NO cotto, mortadella, milk, eggs. */
+const sampleFridge: InventoryItem[] = [
   inv("m1", "prosciutto", "Prosciutto crudo", 1000, "g", "2026-12-31"),
   inv("m2", "mortadella", "Mortadella", 100, "g", "2026-12-31"),
   inv("m3", "milk", "Latte", 1200, "ml", "2026-12-29"),
@@ -29,7 +29,7 @@ const marcoFridge: InventoryItem[] = [
   inv("m7", "skyr", "Skyr", 500, "g", "2026-12-30"),
 ];
 
-function marcoBook(): CustomRecipe[] {
+function sampleBook(): CustomRecipe[] {
   const rows: [string, string, Partial<CustomRecipe>][] = [
     ["Piadina prosciutto e provola",
       "Piadine 4\nProsciutto crudo 200 g\nProvolone 150 g",
@@ -58,7 +58,7 @@ function marcoBook(): CustomRecipe[] {
       { fish: true, kids: "Both" }],
   ];
   return rows.map(([name, ingredientsText, extra], i) => ({
-    ...emptyCustomRecipe(`marco-${i}`), name, ingredientsText,
+    ...emptyCustomRecipe(`sample-${i}`), name, ingredientsText,
     frequencyNum: 1, frequencyTime: "w" as const, servings: 4, ...extra,
   }));
 }
@@ -77,42 +77,42 @@ describe("CR44 crudo / cotto / mortadella are distinct", () => {
   });
 
   it("home lots keep their true identity", () => {
-    const { lots } = stockLots(marcoFridge, TODAY);
+    const { lots } = stockLots(sampleFridge, TODAY);
     expect(lots.find((l) => l.itemId === "m1")?.ingredientId).toBe("prosciutto");
     expect(lots.find((l) => l.itemId === "m2")?.ingredientId).toBe("mortadella");
   });
 
   it("a crudo recipe consumes crudo and shows crudo, no substitution", () => {
-    setCustomRecipes(customRecipesToRecipes(marcoBook()));
+    setCustomRecipes(customRecipesToRecipes(sampleBook()));
     try {
-      const slots = slotWith("marco-0");
-      const list = buildShoppingList(slots, family25, marcoFridge, []);
+      const slots = slotWith("sample-0");
+      const list = buildShoppingList(slots, family25, sampleFridge, []);
       const crudo = list.find((i) => i.ingredientId === "prosciutto");
       expect(crudo, "crudo on shopping list").toBeTruthy();
       expect(crudo!.fromInventory).toBeGreaterThan(0);
       expect(crudo!.substitutions ?? []).toEqual([]);
       expect(list.find((i) => i.ingredientId === "ham")).toBeUndefined();
-      const cov = inventoryCoverage(slots, family25, marcoFridge, [], TODAY, "mine");
+      const cov = inventoryCoverage(slots, family25, sampleFridge, [], TODAY, "mine");
       expect(cov.urgentUsedItems.map((x) => x.name)).toContain("Prosciutto crudo");
       expect(cov.substitutions.filter((x) => x.needId === "prosciutto")).toEqual([]);
     } finally { setCustomRecipes([]); }
   });
 
   it("crudo covering a cotto recipe is a declared substitution on the true lot", () => {
-    setCustomRecipes(customRecipesToRecipes(marcoBook()));
+    setCustomRecipes(customRecipesToRecipes(sampleBook()));
     try {
-      const slots = slotWith("marco-1"); // Piselli e prosciutto (cotto)
-      const list = buildShoppingList(slots, family25, marcoFridge, []);
+      const slots = slotWith("sample-1"); // Piselli e prosciutto (cotto)
+      const list = buildShoppingList(slots, family25, sampleFridge, []);
       const cotto = list.find((i) => i.ingredientId === "ham");
       expect(cotto!.fromInventory).toBeGreaterThan(0);
       expect(cotto!.substitutions?.map((x) => x.ingredientId)).toContain("prosciutto");
-      const cov = inventoryCoverage(slots, family25, marcoFridge, [], TODAY, "mine");
+      const cov = inventoryCoverage(slots, family25, sampleFridge, [], TODAY, "mine");
       expect(cov.substitutions).toContainEqual(expect.objectContaining({
         needId: "ham", lotIngredientId: "prosciutto", name: "Prosciutto crudo",
       }));
       expect(cov.urgentUsedItems.map((x) => x.name)).toContain("Prosciutto crudo");
       const grocery = buildGroceryPlan({
-        slots, persons: family25, inventory: marcoFridge, fixedMeals: [],
+        slots, persons: family25, inventory: sampleFridge, fixedMeals: [],
       });
       const item = grocery.items.find((i) => i.ingredientId === "ham");
       expect(item?.substitutions?.map((x) => x.ingredientId)).toContain("prosciutto");
@@ -120,16 +120,16 @@ describe("CR44 crudo / cotto / mortadella are distinct", () => {
   });
 });
 
-describe("CR44 Marco fixture: only-mine, zero waste, complete urgent accounting", () => {
+describe("CR44 sample fixture: only-mine, zero waste, complete urgent accounting", () => {
   it("crudo used and declared used; mortadella used or declared; nothing silent", () => {
-    setCustomRecipes(customRecipesToRecipes(marcoBook()));
+    setCustomRecipes(customRecipesToRecipes(sampleBook()));
     try {
       const slots = generatePlan({
-        persons: family25, inventory: marcoFridge, fixedMeals: fixed25,
+        persons: family25, inventory: sampleFridge, fixedMeals: fixed25,
         settings: { ...settings25, objective: "zeroWaste", recipeSource: "mine" },
         today: TODAY,
       });
-      const cov = inventoryCoverage(slots, family25, marcoFridge, fixed25, TODAY, "mine");
+      const cov = inventoryCoverage(slots, family25, sampleFridge, fixed25, TODAY, "mine");
       console.log("CR44", JSON.stringify({
         urgent: `${cov.urgentUsed}/${cov.urgentTotal}`,
         used: cov.urgentUsedItems.map((x) => x.name),
@@ -140,13 +140,13 @@ describe("CR44 Marco fixture: only-mine, zero waste, complete urgent accounting"
       // or flagged to-check. Includes the skyr catalogue extra.
       expect(cov.urgentUsed + cov.toUseNow.length + cov.toCheck.length)
         .toBe(cov.urgentTotal);
-      expect(cov.urgentTotal).toBe(marcoFridge.length);
+      expect(cov.urgentTotal).toBe(sampleFridge.length);
       const accounted = new Set([
         ...cov.urgentUsedItems.map((x) => x.name),
         ...cov.toUseNow.map((x) => x.name),
         ...cov.toCheck.map((x) => x.name),
       ]);
-      for (const item of marcoFridge) {
+      for (const item of sampleFridge) {
         expect(accounted.has(item.name), `${item.name} silent`).toBe(true);
       }
       expect(cov.urgentUsedItems.map((x) => x.name)).toContain("Prosciutto crudo");

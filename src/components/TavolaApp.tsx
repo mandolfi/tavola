@@ -34,14 +34,16 @@ import RecipesTab from "./RecipesTab";
 import WeekGrid, { LockButton } from "./WeekGrid";
 import type { WeatherResult } from "@/lib/weather";
 import type { City } from "@/lib/geocode";
-import OnlineShop, { type OnlineLine } from "./OnlineShop";
+import Shopping from "./Shopping";
+import CloseWeek from "./CloseWeek";
+import PutAway, { pendingRows } from "./PutAway";
+import KnusprConnect, { useKnusprStatus } from "./KnusprConnect";
+import { shopRows } from "@/lib/shopping";
+import { fmtQty, uid } from "@/lib/format";
+import { mealKey } from "@/lib/pantry";
 import {
-  closeWeek, mergeWeek, planNextWeek, weekPersons, weekView as viewWeek, type WeekId, type WeekView,
+  mergeWeek, planNextWeek, projectedInventory, toggleEaten, weekPersons, weekView as viewWeek, type WeekId, type WeekView,
 } from "@/lib/weeks";
-import {
-  DEPARTMENTS, buildGroceryPlan,
-  type GroceryItem, type GroceryStatus, type PurchaseRecord,
-} from "@/lib/grocery";
 
 const OBJECTIVES: Objective[] = ["zeroWaste", "lowCost", "lowCal", "balanced", "quick"];
 const DIETS: Diet[] = ["kid", "vegan", "vegetarian", "lowMeat", "glutenFree", "lowCal", "highProtein", "lactoseFree", "halal", "kosher"];
@@ -53,12 +55,6 @@ const ALLERGENS: Record<Locale, Record<string, string>> = {
 
 type Tab = "week" | "recipes" | "home" | "family" | "shopping" | "account";
 
-const uid = () => Math.random().toString(36).slice(2, 10);
-const fmtQty = (qty: number, unit: string) =>
-  unit === "pack" ? `${Math.round(qty * 10) / 10} conf.`
-  : unit === "pc" ? `${Math.round(qty * 10) / 10} pc`
-  : qty >= 1000 ? `${(qty / 1000).toFixed(2).replace(/\.?0+$/, "")} ${unit === "g" ? "kg" : "l"}`
-  : `${Math.round(qty)} ${unit}`;
 const itemName = (locale: Locale, item: InventoryItem) =>
   catalogById.get(item.ingredientId)?.names[locale]
   ?? ingredientById.get(item.ingredientId)?.names[locale] ?? item.name;
@@ -143,6 +139,7 @@ export default function TavolaApp({ locale, authConfigured }: { locale: Locale; 
   const [weekView, setWeekView] = useState<"grid" | "list">("grid");
   const [selected, setSelected] = useState<PlanSlot | null>(null);
   const [weekId, setWeekId] = useState<WeekId>("current");
+  const [checking, setChecking] = useState<"close" | "pantry" | null>(null);
   const syncTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
@@ -229,6 +226,12 @@ export default function TavolaApp({ locale, authConfigured }: { locale: Locale; 
     const v = viewWeek(s, shown);
     return mergeWeek(s, v, fn(v), shown);
   });
+  // what will be at home for the week being shopped, and its meals still to cook
+  const stock = shown === "next" ? projectedInventory(state) : state.inventory;
+  const toCook = shown === "next" ? slots : slots.filter((s) => !state.eaten[mealKey(s.day, s.meal)]);
+  const skipped = new Set(shown === "current" && state.nextSlots.length
+    ? state.currentSkips
+    : Object.entries(state.shopChoice).filter(([, c]) => c === "skip").map(([k]) => k));
   const updateView = (fn: (s: HouseholdState) => HouseholdState) => updateWeek((v) => fn(v) as WeekView);
 
   const totals = planTotals(slots, view.persons, state.inventory, state.fixedMeals);
@@ -239,8 +242,10 @@ export default function TavolaApp({ locale, authConfigured }: { locale: Locale; 
   const regenerate = (settings = state.settings) =>
     updateView((s) => ({
       ...s, settings, accepted: false,
+      // meals already eaten stay as they were
       slots: generatePlan({
-        persons: s.persons, inventory: s.inventory, settings, existing: s.slots,
+        persons: s.persons, inventory: shown === "next" ? stock : s.inventory, settings,
+        existing: s.slots.map((x) => (shown === "current" && state.eaten[mealKey(x.day, x.meal)] ? { ...x, locked: true } : x)),
         fixedMeals: s.fixedMeals,
         // CR25 history: avoid last plan's dishes; weather from MET Norway.
         avoidRecipeIds: [...new Set(s.slots.flatMap((x) =>
@@ -332,9 +337,8 @@ export default function TavolaApp({ locale, authConfigured }: { locale: Locale; 
                 {t(locale, "week.regenerate")}
               </button>
               {shown === "current" && (
-                <button className="btn-ghost !px-4 !py-2 text-sm" disabled={!state.nextSlots.length} onClick={() => {
-                  if (window.confirm(t(locale, "week.closeConfirm"))) update(closeWeek);
-                }}>
+                <button className="btn-ghost !px-4 !py-2 text-sm" disabled={!state.nextSlots.length}
+                  onClick={() => setChecking("close")}>
                   ✓ {t(locale, "week.close")}
                 </button>
               )}
@@ -359,7 +363,9 @@ export default function TavolaApp({ locale, authConfigured }: { locale: Locale; 
 
           {weekView === "grid" ? (
             <WeekGrid key={shown} locale={locale} state={view} slots={slots} update={updateWeek}
-              onSelect={setSelected} />
+              onSelect={setSelected} skipped={skipped}
+              eaten={shown === "current" ? state.eaten : undefined}
+              onEaten={(day, meal) => update((s) => toggleEaten(s, day, meal))} />
           ) : (
           <div className="mt-5 grid gap-4 lg:grid-cols-7 md:grid-cols-2">
             {WEEK_ROWS.map(({ day, meals }, row) => (
@@ -596,6 +602,11 @@ export default function TavolaApp({ locale, authConfigured }: { locale: Locale; 
       )}
       {tab === "home" && (
         <>
+          <div className="mt-4">
+            <button className="btn-ghost" onClick={() => setChecking("pantry")}>{t(locale, "pantry.check")}</button>
+            <PutAway locale={locale} title={t(locale, "pantry.fromOnline")} update={update}
+              rows={pendingRows(shopRows(state, state.nextSlots.length ? viewWeek(state, "next").slots : state.slots), "online")} />
+          </div>
           <HomeTab locale={locale} state={state} update={update} />
           {nextStep("home")}
         </>
@@ -611,7 +622,7 @@ export default function TavolaApp({ locale, authConfigured }: { locale: Locale; 
           <p className="mt-4 font-display text-lg text-deepgreen">
             {t(locale, "shop.forWeek", { week: t(locale, shown === "next" ? "week.next" : "week.current") })}
           </p>
-          <ShoppingTab key={shown} locale={locale} state={view} slots={slots} update={updateView}
+          <ShoppingPage key={shown} locale={locale} state={view} slots={toCook} stock={stock} update={update}
             goWeek={() => { setWeekId(shown); setTab("week"); }} />
         </>
       )}
@@ -625,6 +636,10 @@ export default function TavolaApp({ locale, authConfigured }: { locale: Locale; 
       )}
       </div>
 
+      {checking && (
+        <CloseWeek locale={locale} state={state} close={checking === "close"} update={update}
+          onClose={() => { setChecking(null); window.scrollTo(0, 0); }} />
+      )}
       {selected && (
         <MealDetail locale={locale} slot={slots.find((s) => s.day === selected.day && s.meal === selected.meal) ?? selected}
           state={view} onClose={() => setSelected(null)} patchSlot={patchSlot} />
@@ -1737,311 +1752,11 @@ function TokenEditor({ locale, label, values, onChange }: {
   );
 }
 
-function ShoppingTab({ locale, state, slots, update, goWeek }: {
-  locale: Locale; state: HouseholdState; slots: PlanSlot[];
-  update: (fn: (s: HouseholdState) => HouseholdState) => void; goWeek: () => void;
-}) {
-  const [mode, setMode] = useState<"assistant" | "supermarket" | "picnic">("picnic");
-  const [customName, setCustomName] = useState("");
-  const [copied, setCopied] = useState(false);
-  const [today] = useState(() => new Date());
-  const { status: picnicStatus } = usePicnicStatus();
-
-  const grocery = useMemo(() => buildGroceryPlan({
-    slots, persons: state.persons, inventory: state.inventory,
-    fixedMeals: state.fixedMeals, purchases: state.purchases,
-    customItems: state.customItems, packOverrides: state.packOverrides, today,
-  }), [today, slots, state.persons, state.inventory, state.fixedMeals,
-    state.purchases, state.customItems, state.packOverrides]);
-  if (!state.accepted) {
-    return (
-      <section className="card mt-5 p-8 text-center">
-        <h1 className="font-display text-2xl text-deepgreen">{t(locale, "shop.title")}</h1>
-        <p className="mt-2 text-ink/70">{t(locale, "shop.needFirst")}</p>
-        <button className="btn-primary mt-5" onClick={goWeek}>{t(locale, "app.week")}</button>
-      </section>
-    );
-  }
-
-  const setPurchase = (key: string, record: PurchaseRecord | null) => update((s) => {
-    const purchases = { ...s.purchases };
-    if (record) purchases[key] = record; else delete purchases[key];
-    return { ...s, purchases };
-  });
-  const markPicnicManual = (key: string) => setPurchase(key, {
-    status: "picnic", picnic: { manual: true }, updatedAt: new Date().toISOString(),
-  });
-  const toggleBought = (key: string, bought: boolean) => setPurchase(key,
-    bought ? { status: "bought", updatedAt: new Date().toISOString() } : null);
-
-  const itemLabel = (item: GroceryItem) => item.label
-    ?? (item.ingredientId
-      ? ingredientById.get(item.ingredientId)?.names[locale]
-        ?? catalogById.get(item.ingredientId)?.names[locale] ?? item.ingredientId
-      : item.key);
-  const dishLabel = (dish: string) => {
-    if (dish.startsWith("breakfast:")) {
-      const person = state.persons.find((p) => p.id === dish.slice(10));
-      const preset = person?.breakfast?.preset ?? "custom";
-      return `${person?.name ?? ""} · ${t(locale, `breakfast.${preset}` as DictKey)}`;
-    }
-    if (dish.startsWith("fixed:")) {
-      const fixed = state.fixedMeals.find((f) => f.id === dish.slice(6));
-      return fixed ? t(locale, `fixed.${fixed.preset}` as DictKey) : dish;
-    }
-    return recipeById(dish)?.names[locale] ?? dish;
-  };
-  const statusChip = (status: GroceryStatus) => (
-    <span className={`shrink-0 rounded-full px-2 py-0.5 text-xs font-bold ${
-      status === "home" ? "bg-olive/20 text-deepgreen"
-      : status === "picnic" ? "bg-sky-100 text-sky-900"
-      : status === "bought" ? "bg-emerald-100 text-emerald-900"
-      : "bg-amber-100 text-amber-900"}`}>
-      {t(locale, `grocery.status.${status}` as DictKey)}
-    </span>
-  );
-  const qtyText = (item: GroceryItem) => item.textual
-    ? t(locale, "grocery.textual")
-    : `${t(locale, "shop.needed")} ${fmtQty(item.needed ?? 0, item.unit ?? "pc")}`
-      + (item.fromHome > 0 ? ` · ${t(locale, "shop.fromHome")} ${fmtQty(item.fromHome, item.unit ?? "pc")}` : "")
-      + ((item.toBuy ?? 0) > 0 && item.packs != null
-        ? ` · ${t(locale, "shop.buy")} ${item.packs} ${t(locale, "shop.packs")} × ${fmtQty(item.packSize ?? 1, item.unit ?? "pc")}`
-        : "")
-      + (item.substitutions?.length
-        ? item.substitutions.map((sub) => ` · ${t(locale, "week.substitution", {
-            home: ingredientById.get(sub.ingredientId)?.names[locale] ?? sub.name,
-            need: item.ingredientId ? ingredientById.get(item.ingredientId)?.names[locale] ?? item.ingredientId : "",
-            qty: fmtQty(sub.qty, item.unit ?? "pc"),
-          })}`).join("")
-        : "")
-      + (item.picnic?.productName ? ` · ${item.picnic.productName}` : "")
-      + (item.picnic?.priceCents != null ? ` · ${eur(item.picnic.priceCents)}` : "");
-
-  const stapleText = (x: { ingredientId: string; needed: number; unit: "g" | "ml" | "pc" }) =>
-    `${ingredientById.get(x.ingredientId)?.names[locale]} ${fmtQty(x.needed, x.unit)}`;
-  const supermarketText = () => [
-    ...grocery.supermarket.flatMap((group) => {
-      const open = group.items.filter((i) => i.status === "supermarket");
-      return open.length ? [
-        DEPARTMENTS.find((d) => d.id === group.department)?.names[locale] ?? group.department,
-        ...open.map((i) => `- ${itemLabel(i)}${i.packs != null ? ` × ${i.packs}` : ""}`),
-      ] : [];
-    }),
-    ...(staples.length ? [t(locale, "online.checkHome"), ...staples.map((x) => `- ${stapleText(x)}`)] : []),
-  ].join("\n");
-  const ordered = grocery.items.filter((i) => i.status === "picnic");
-  const onlineLines: OnlineLine[] = grocery.items
-    .filter((i) => i.status === "supermarket" && !i.textual)
-    .map((i) => ({
-      key: i.key, label: itemLabel(i), department: i.department,
-      searchTermDe: (i.ingredientId
-        ? ingredientById.get(i.ingredientId)?.names.de ?? catalogById.get(i.ingredientId)?.names.de
-        : i.label) ?? i.key,
-      toBuy: i.toBuy ?? 1, unit: i.ingredientId ? i.unit : null, packs: i.packs ?? 1,
-      onlineQty: i.onlineQty ?? 0,
-    }));
-
-  const coverage = inventoryCoverage(slots, state.persons, state.inventory, state.fixedMeals, new Date(), state.settings.recipeSource);
-  const staples = stapleNeeds(slots, state.persons, state.fixedMeals);
-  const superTotal = grocery.summary.supermarket + grocery.summary.bought;
-  return (
-    <section className="mt-5">
-      <h1 className="font-display text-3xl text-deepgreen">{t(locale, "shop.title")}</h1>
-      <p className="mt-2 text-sm text-ink/70">{t(locale, "grocery.flow")}</p>
-      <p className="mt-3 rounded-2xl bg-olive/15 px-4 py-3 font-bold text-deepgreen ring-1 ring-olive">
-        {t(locale, "grocery.summary", {
-          total: grocery.summary.total, home: grocery.summary.home,
-          picnic: grocery.summary.picnic, supermarket: grocery.summary.supermarket,
-          bought: grocery.summary.bought,
-        })}
-        {grocery.summary.picnicTotalCents != null && (
-          <span className="block text-sm">
-            {t(locale, "grocery.picnicTotal", { total: eur(grocery.summary.picnicTotalCents) })}
-          </span>
-        )}
-      </p>
-      <p className="mt-2 text-sm text-ink/65">{t(locale, "shop.coverage", { pct: coverage.coveragePct })}</p>
-      <div className="mt-4 flex flex-wrap gap-2" role="group" aria-label={t(locale, "shop.title")}>
-        {([["picnic", "grocery.picnic"], ["supermarket", "grocery.supermarket"], ["assistant", "grocery.assistant"]] as const).map(([m, label]) => (
-          <button key={m} aria-pressed={mode === m} className={`chip ${mode === m ? "chip-on" : ""}`} onClick={() => setMode(m)}>
-            {t(locale, label)}
-          </button>
-        ))}
-        <button className="chip" onClick={async () => { await navigator.clipboard?.writeText(supermarketText()); setCopied(true); }}>
-          {copied ? t(locale, "shop.copied") : t(locale, "shop.copy")}
-        </button>
-        <button className="chip" onClick={() => {
-          if (navigator.share) navigator.share({ title: "Tavola", text: supermarketText() }).catch(() => {});
-          else navigator.clipboard?.writeText(supermarketText());
-        }}>{t(locale, "shop.share")}</button>
-      </div>
-
-      {mode === "assistant" && (
-        <div className="mt-4">
-          <h2 className="font-display text-xl text-deepgreen">{t(locale, "grocery.byDish")}</h2>
-          <div className="mt-3 space-y-3">
-            {grocery.dishes.map((dish, idx) => (
-              <details key={`${dish.day}-${dish.meal}-${dish.dish}-${idx}`} className="card p-4" open={idx === 0}>
-                <summary className="cursor-pointer font-semibold text-deepgreen">
-                  {t(locale, `day.${dish.day}` as DictKey)} · {t(locale, `meal.${dish.meal}` as DictKey)}
-                  {" — "}{dishLabel(dish.dish)}
-                  {dish.who.length > 0 && <span className="block text-xs font-normal text-ink/55">{dish.who.join(", ")}</span>}
-                </summary>
-                {dish.noIngredients ? (
-                  <p className="mt-2 text-sm font-semibold text-clay">{t(locale, "grocery.noIngredients")}</p>
-                ) : (
-                  <ul className="mt-2 divide-y divide-sand/70">
-                    {dish.ingredients.map((ing, j) => (
-                      <li key={`${ing.key}-${j}`} className="flex flex-wrap items-center justify-between gap-2 py-2">
-                        <span>
-                          <span className="font-semibold">
-                            {ing.label ?? (ing.ingredientId
-                              ? ingredientById.get(ing.ingredientId)?.names[locale] ?? ing.ingredientId
-                              : ing.key)}
-                          </span>
-                          <span className="block text-xs text-ink/55">
-                            {ing.textual ? t(locale, "grocery.textual")
-                              : `${t(locale, "shop.needed")} ${fmtQty(ing.needed ?? 0, ing.unit ?? "pc")}`
-                                + (ing.fromHome > 0 ? ` · 🏠 ${fmtQty(ing.fromHome, ing.unit ?? "pc")}` : "")
-                                + (ing.fromPicnic > 0 ? ` · 🧺 ${fmtQty(ing.fromPicnic, ing.unit ?? "pc")}` : "")
-                                + (ing.fromSupermarket > 0 ? ` · 🛒 ${fmtQty(ing.fromSupermarket, ing.unit ?? "pc")}` : "")}
-                          </span>
-                        </span>
-                        {statusChip(ing.status)}
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </details>
-            ))}
-          </div>
-        </div>
-      )}
-
-      {mode === "supermarket" && (
-        <div className="card mt-4 p-5">
-          <div className="flex items-center justify-between gap-3">
-            <p className="font-semibold text-deepgreen">{t(locale, "shop.routeOrder")}</p>
-            <span className="text-sm font-bold text-deepgreen">
-              {t(locale, "grocery.progress", { done: grocery.summary.bought, total: superTotal })}
-            </span>
-          </div>
-          <div className="mt-2 h-2 overflow-hidden rounded-full bg-sand" aria-hidden="true">
-            <div className="h-full bg-olive transition-all"
-              style={{ width: superTotal ? `${(grocery.summary.bought / superTotal) * 100}%` : "0%" }} />
-          </div>
-          {grocery.supermarket.length === 0 && (
-            <p className="mt-4 font-semibold text-deepgreen">{t(locale, "grocery.emptySuper")}</p>
-          )}
-          {grocery.supermarket.map((group) => (
-            <details key={group.department} className="mt-4" open>
-              <summary className="cursor-pointer text-sm font-bold uppercase tracking-wide text-olive">
-                {DEPARTMENTS.find((d) => d.id === group.department)?.names[locale]}
-                {" "}({group.items.filter((i) => i.status === "supermarket").length})
-              </summary>
-              <ul className="mt-1 divide-y divide-sand/70">
-                {group.items.map((item) => (
-                  <li key={item.key} className="flex flex-wrap items-center justify-between gap-2">
-                    <label className="flex min-h-[52px] flex-1 cursor-pointer items-center gap-3 py-2">
-                      <input type="checkbox" className="h-7 w-7 shrink-0 accent-[#C0562F]"
-                        checked={item.status === "bought"}
-                        onChange={(e) => toggleBought(item.key, e.target.checked)} />
-                      <span className={item.status === "bought" ? "line-through opacity-50" : ""}>
-                        <span className="font-semibold">{itemLabel(item)}</span>
-                        <span className="block text-xs text-ink/55">
-                          {qtyText(item)}
-                          {item.dishes.length > 0 && ` · ${t(locale, "grocery.forDish", {
-                            dish: [...new Set(item.dishes.map((d) =>
-                              `${t(locale, `day.${d.day}` as DictKey)} ${dishLabel(d.dish)}`))].join(", "),
-                          })}`}
-                        </span>
-                      </span>
-                    </label>
-                    {item.status === "supermarket" && (
-                      <button className="chip" onClick={() => markPicnicManual(item.key)}>
-                        🧺 {t(locale, "grocery.markPicnic")}
-                      </button>
-                    )}
-                  </li>
-                ))}
-              </ul>
-            </details>
-          ))}
-          {staples.length > 0 && (
-            <div className="mt-4">
-              <p className="text-sm font-bold uppercase tracking-wide text-olive">{t(locale, "online.checkHome")}</p>
-              <p className="mt-1 text-sm text-ink/75">{staples.map(stapleText).join(", ")}</p>
-            </div>
-          )}
-          {ordered.length > 0 && (
-            <details className="mt-4">
-              <summary className="cursor-pointer text-sm font-bold uppercase tracking-wide text-olive">
-                {t(locale, "online.ordered")} ({ordered.length})
-              </summary>
-              <ul className="mt-1 divide-y divide-sand/70">
-                {ordered.map((item) => (
-                  <li key={item.key} className="flex items-center justify-between gap-2 py-2">
-                    <span className="text-sm">
-                      <span className="font-semibold">{itemLabel(item)}</span>
-                      {item.picnic?.productName && ` · ${item.picnic.productName}`}
-                      {!item.picnic?.manual && ` · ${item.picnic?.shop === "knuspr" ? "Knuspr" : "Picnic"}`}
-                    </span>
-                    <button className="chip" onClick={() => setPurchase(item.key, null)}>
-                      {t(locale, "week.undo")}
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            </details>
-          )}
-          <div className="mt-5 flex gap-2">
-            <input className="input" placeholder={t(locale, "shop.addCustom")} value={customName}
-              onChange={(e) => setCustomName(e.target.value)} aria-label={t(locale, "shop.addCustom")} />
-            <button className="btn-ghost shrink-0" onClick={() => {
-              if (!customName.trim()) return;
-              update((s) => ({ ...s, customItems: [...s.customItems, { id: uid(), name: customName.trim(), qty: 1 }] }));
-              setCustomName("");
-            }}>{t(locale, "common.add")}</button>
-          </div>
-          {state.customItems.length > 0 && (
-            <ul className="mt-3 divide-y divide-sand/70">
-              {state.customItems.map((c) => (
-                <li key={c.id} className="flex items-center justify-between py-2">
-                  <span className="font-semibold">{c.name}</span>
-                  <Stepper label={t(locale, "home.qty")} value={c.qty} min={0} max={20}
-                    onChange={(v) => update((s) => ({ ...s, customItems: s.customItems.map((x) => x.id === c.id ? { ...x, qty: v } : x) }))} />
-                </li>
-              ))}
-            </ul>
-          )}
-        </div>
-      )}
-
-      {mode === "picnic" && (
-        <>
-          <OnlineShop locale={locale} lines={onlineLines} picnicConnected={Boolean(picnicStatus?.connected)}
-            onOrdered={(orders) => update((s) => {
-              const purchases = { ...s.purchases };
-              for (const { key, ...picnic } of orders) {
-                purchases[key] = { status: "picnic", picnic, updatedAt: new Date().toISOString() };
-              }
-              return { ...s, purchases };
-            })} />
-          <div className="mt-4 grid gap-4 md:grid-cols-2">
-            <div className="card p-5">
-              <h2 className="font-display text-xl text-deepgreen">{t(locale, "shop.reweTitle")}</h2>
-              <p className="mt-2 text-sm text-ink/75">{t(locale, "shop.reweBody")}</p>
-              <a className="btn-ghost mt-4 inline-block" href={SHOP_URLS.rewe} target="_blank" rel="noreferrer">
-                {t(locale, "shop.openShop", { shop: "REWE" })}
-              </a>
-            </div>
-          </div>
-        </>
-      )}
-    </section>
-  );
+function ShoppingPage(props: Omit<React.ComponentProps<typeof Shopping>, "picnicConnected" | "knusprConnected">) {
+  const { status: picnic } = usePicnicStatus();
+  const { status: knuspr } = useKnusprStatus();
+  return <Shopping {...props} picnicConnected={Boolean(picnic?.connected)} knusprConnected={Boolean(knuspr?.connected)} />;
 }
-
 
 function CityPicker({ locale, city, onPick }: {
   locale: Locale; city: string; onPick: (city: City) => void;
@@ -2081,8 +1796,6 @@ function CityPicker({ locale, city, onPick }: {
 }
 
 type PicnicStatus = { configured: boolean; connected: boolean; reason?: string };
-
-const eur = (cents: number) => `€${(cents / 100).toFixed(2)}`;
 
 function usePicnicStatus() {
   const [status, setStatus] = useState<PicnicStatus | null>(null);
@@ -2188,6 +1901,7 @@ function AccountTab({ locale, state, update, authConfigured, onSignOut }: {
       <CityPicker locale={locale} city={state.settings.city ?? (state.settings.lat == null ? "München" : "")}
         onPick={(c) => update((s) => ({ ...s, settings: { ...s.settings, city: c.label, lat: c.lat, lon: c.lon } }))} />
       <PicnicConnect locale={locale} />
+      <KnusprConnect locale={locale} />
       <div className="mt-8 flex flex-col gap-3">
         <button className="btn-ghost" onClick={() => {
           const blob = new Blob([JSON.stringify(state, null, 2)], { type: "application/json" });

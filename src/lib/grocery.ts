@@ -1,6 +1,6 @@
 // Tavola — Grocery assistant (CR32).
 // Flow: week plan -> Picnic buys as much as possible -> the residue is
-// the in-person supermarket list, grouped by department in Marco's order.
+// the in-person supermarket list, grouped by department in the usual store order.
 // Pure functions over the plan + inventory + recorded purchases; the UI
 // persists purchases in household state. No invented quantities/prices:
 // textual ingredients stay textual and are declared as such.
@@ -15,7 +15,7 @@ import { CATALOG, catalogById, subgroupOf } from "./catalog";
 import { ingredientById } from "./recipes";
 import { weekPos } from "./week-order";
 
-/* ---------------- Departments (Marco's exact in-store order) ---------------- */
+/* ---------------- Departments (the usual in-store order) ---------------- */
 
 export type DepartmentId =
   | "fruit" | "vegetables" | "meatFridge" | "cheese" | "coldCuts"
@@ -110,6 +110,8 @@ export interface PurchaseRecord {
   status: "picnic" | "bought";
   picnic?: PicnicPurchase;
   updatedAt: string;
+  /** already added to the pantry */
+  stocked?: boolean;
 }
 
 /** key = ingredientId, `custom:<id>` for manual items, `text:<norm>` textual */
@@ -125,6 +127,7 @@ export function normalizePurchases(raw: unknown, legacyChecked: string[] = []): 
           status: r.status,
           picnic: r.picnic && typeof r.picnic === "object" ? r.picnic : undefined,
           updatedAt: typeof r.updatedAt === "string" ? r.updatedAt : "",
+          ...(r.stocked ? { stocked: true } : {}),
         };
       }
     }
@@ -205,7 +208,7 @@ export interface GroceryPlan {
   };
 }
 
-interface DishNeed {
+export interface DishNeed {
   dish: GroceryDish;
   needs: { ingredientId: string; qty: number }[];
   textual: string[];
@@ -214,7 +217,7 @@ interface DishNeed {
 const MEAL_ORDER: MealType[] = ["breakfast", "lunch", "dinner", "snack"];
 const round1 = (n: number) => Math.round(n * 10) / 10;
 
-function collectDishNeeds(
+export function collectDishNeeds(
   slots: PlanSlot[], persons: Person[], fixedMeals: FixedMeal[],
 ): DishNeed[] {
   const out: DishNeed[] = [];

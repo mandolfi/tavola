@@ -19,6 +19,17 @@ export interface HouseholdState {
   /** who eats at home, exceptions for one week only (see weeks.ts) */
   presence: Record<string, boolean>;
   nextPresence: Record<string, boolean>;
+  /** shopping: where each line is bought, and whether home stock is ignored */
+  shopChoice: Record<string, "picnic" | "knuspr" | "super" | "skip">;
+  noHome: Record<string, boolean>;
+  /** the product picked once for an ingredient, per shop */
+  productMemory: Record<string, { picnic?: string; knuspr?: string }>;
+  /** meals of the current week marked as eaten, with what they took */
+  eaten: Record<string, import("./pantry").Taken[]>;
+  /** the pantry as saved at the last weekly check */
+  lastStock: import("./pantry").StockLine[];
+  /** ingredients the current week is cooked without */
+  currentSkips: string[];
   accepted: boolean;
   customItems: { id: string; name: string; qty: number }[];
   checked: string[];
@@ -77,6 +88,12 @@ export function demoState(): HouseholdState {
     nextSlots: [],
     presence: {},
     nextPresence: {},
+    shopChoice: {},
+    noHome: {},
+    productMemory: {},
+    eaten: {},
+    lastStock: [],
+    currentSkips: [],
     accepted: false,
     customItems: [],
     checked: [],
@@ -116,6 +133,12 @@ export function emptyState(): HouseholdState {
     nextSlots: [],
     presence: {},
     nextPresence: {},
+    shopChoice: {},
+    noHome: {},
+    productMemory: {},
+    eaten: {},
+    lastStock: [],
+    currentSkips: [],
     accepted: false,
     customItems: [],
     checked: [],
@@ -169,6 +192,12 @@ export function normalizeState(raw: unknown): HouseholdState {
       ? repairLeftovers(enforceFixedMeals(r.nextSlots, fixedMeals).slots, persons).slots : [],
     presence: r.presence ?? {},
     nextPresence: r.nextPresence ?? {},
+    shopChoice: r.shopChoice ?? {},
+    noHome: r.noHome ?? {},
+    productMemory: r.productMemory ?? {},
+    eaten: r.eaten ?? {},
+    lastStock: Array.isArray(r.lastStock) ? r.lastStock : [],
+    currentSkips: Array.isArray(r.currentSkips) ? r.currentSkips : [],
     customItems: Array.isArray(r.customItems) ? r.customItems : [],
     checked: Array.isArray(r.checked) ? r.checked : [],
     packOverrides: r.packOverrides ?? {},

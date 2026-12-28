@@ -13,13 +13,15 @@ import {
 import {
   addEater, removeEater, allRecipes, assignManualDish, leftoverExtraServings, manualDishWarnings, moveVariantSwap,
   presentPersons, recipeById, recipeInSourceMode, slotVariants, toggleVariantPin,
+  STAPLE_IDS, lotsCovering, stockLots,
   type FixedMeal, type Locale, type MealType, type Person, type PlanSlot,
 } from "@/lib/core";
 import {
   WEEK_MEALS, dayPreparations, todayIndex,
 } from "@/lib/week-nav";
 import { emptyCustomRecipe } from "@/lib/custom-recipes";
-import type { Recipe } from "@/lib/recipes";
+import { ingredientById, type Recipe } from "@/lib/recipes";
+import { mealKey } from "@/lib/pantry";
 import { addPersonToMeal, presenceKey, type Presence, type WeekView } from "@/lib/weeks";
 import type { HouseholdState } from "@/lib/state";
 import { WEEK_ROWS } from "@/lib/week-order";
@@ -33,12 +35,17 @@ const firstName = (name: string) =>
 
 interface Move { day: number; meal: MealType; personIds: string[]; dish: string }
 
-export default function WeekGrid({ locale, state, slots, update, onSelect }: {
-  locale: Locale; state: WeekView; slots: PlanSlot[];
+export default function WeekGrid({ locale, state, slots, update, onSelect, skipped, eaten, onEaten }: {
+  locale: Locale; state: WeekView;
+  /** ingredients the recipes are made without */
+  skipped: Set<string>;
+  /** set only for the current week */
+  eaten?: Record<string, unknown>; onEaten: (day: number, meal: MealType) => void; slots: PlanSlot[];
   update: (fn: (s: WeekView) => WeekView) => void;
   onSelect: (slot: PlanSlot) => void;
 }) {
   const today = todayIndex();
+  const { lots } = stockLots(state.inventory);
   const [dragging, setDragging] = useState<Move | null>(null);
   const [activeMeal, setActiveMeal] = useState(2); // dinner
   const [undo, setUndo] = useState<{ slots: PlanSlot[]; weekPresence: Presence } | null>(null);
@@ -201,7 +208,9 @@ export default function WeekGrid({ locale, state, slots, update, onSelect }: {
                       persons={state.persons} dragging={dragging}
                       onSelect={onSelect} onTogglePin={onTogglePin} onAddEater={onAddEater}
                       onRemoveEater={onRemoveEater} onPresence={onPresence} onAddToEmpty={onAddToEmpty}
-                      onPin={(d, m) => setPinning({ day: d, meal: m })} />
+                      onPin={(d, m) => setPinning({ day: d, meal: m })} skipped={skipped} lots={lots}
+                      eaten={eaten ? Boolean(eaten[mealKey(day, meal)]) : undefined}
+                      onEaten={() => { setUndo(null); onEaten(day, meal); }} />
                   );
                 })}
               </Fragment>
@@ -254,7 +263,9 @@ function DishCard({ move, disabled, className, children }: {
   );
 }
 
-function WeekCell({ locale, day, meal, today, slot, slots, fixed, persons, dragging, onSelect, onTogglePin, onAddEater, onRemoveEater, onPresence, onAddToEmpty, onPin }: {
+function WeekCell({ locale, day, meal, today, slot, slots, fixed, persons, dragging, onSelect, onTogglePin, onAddEater, onRemoveEater, onPresence, onAddToEmpty, onPin, skipped, eaten, onEaten, lots }: {
+  lots: ReturnType<typeof stockLots>["lots"];
+  skipped: Set<string>; eaten: boolean | undefined; onEaten: () => void;
   locale: Locale; day: number; meal: MealType; today: boolean;
   slot: PlanSlot | undefined; slots: PlanSlot[];
   fixed: FixedMeal | undefined; persons: Person[]; dragging: Move | null;
@@ -355,6 +366,20 @@ function WeekCell({ locale, day, meal, today, slot, slots, fixed, persons, dragg
                     {recipe?.names[locale] ?? "—"}
                   </span>
                   <span className="mt-0.5 flex flex-wrap gap-1 text-[10px] font-bold">
+                    {recipe && !variant.leftover && (() => {
+                      const needed = recipe.ingredients.filter((i) => !STAPLE_IDS.has(i.id));
+                      const n = needed.filter((i) => lotsCovering(lots, i.id).some((l) => l.remaining > 0)).length;
+                      return n > 0 && (
+                        <span className="rounded-full bg-white px-1.5 py-0.5 text-olive ring-1 ring-sand">
+                          🏠 {t(locale, "meal.fromHome", { n, m: needed.length })}
+                        </span>
+                      );
+                    })()}
+                    {recipe?.ingredients.filter((i) => skipped.has(i.id)).map((i) => (
+                      <span key={i.id} className="rounded-full bg-amber-100 px-1.5 py-0.5 text-amber-900">
+                        {t(locale, "meal.without", { item: ingredientById.get(i.id)?.names[locale] ?? i.id })}
+                      </span>
+                    ))}
                     {recipe?.source === "custom" && (
                       <span className="rounded-full bg-terracotta/15 px-1.5 py-0.5 text-terracotta">
                         {t(locale, "recipes.sourceCustom")}
@@ -425,7 +450,14 @@ function WeekCell({ locale, day, meal, today, slot, slots, fixed, persons, dragg
           })}
         </div>
       )}
-      {meal !== "breakfast" && !fixed && (
+      {meal !== "breakfast" && eaten !== undefined && slot && !slot.skipped && (fixed || variants.length > 0) && (
+        <button type="button" aria-pressed={eaten} onClick={onEaten}
+          className={`mt-1.5 min-h-11 w-full rounded-full px-3 text-sm font-bold ring-1 ${
+            eaten ? "bg-deepgreen text-cream ring-deepgreen" : "bg-white text-deepgreen ring-olive"}`}>
+          {eaten ? "✓ " : ""}{t(locale, "meal.eaten")}
+        </button>
+      )}
+      {meal !== "breakfast" && !fixed && !eaten && (
         <button className="chip mt-1.5 min-h-11 px-3 text-sm"
           onClick={() => onPin(day, meal)}>
           {t(locale, "pin.add")}

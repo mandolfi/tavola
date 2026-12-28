@@ -29,10 +29,10 @@ describe("priceFor", () => {
 });
 
 describe("bestOption", () => {
-  it("prefers a good match, then the cheaper total for the needed quantity", () => {
+  it("takes the cheaper total for the needed quantity among matching names", () => {
     const need = { toBuy: 1000, unit: "g" as const, packs: 2 };
-    const best = bestOption([cand("small", "250 g", 150), cand("big", "1 kg", 450), cand("wrong", "1 kg", 50, 40)], need);
-    expect(best?.candidate.id).toBe("big");
+    const best = bestOption([cand("Milch klein", "250 g", 150), cand("Milch groß", "1 kg", 450), cand("Banane", "1 kg", 50)], need, "Milch");
+    expect(best?.candidate.id).toBe("Milch groß");
   });
 });
 

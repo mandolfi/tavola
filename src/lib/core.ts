@@ -1,4 +1,4 @@
-import { INGREDIENTS, RECIPES, ingredientById, type Recipe } from "./recipes";
+import { INGREDIENTS, RECIPES, ingredientById, type Recipe, LONG_RECIPES } from "./recipes";
 import { WEEK_ROWS, weekPos } from "./week-order";
 import {
   isFastFoodName, mealTypesForExternal, translateMealName,
@@ -528,7 +528,7 @@ export function recipeAllowed(recipe: Recipe, persons: Person[]): boolean {
 }
 
 /** Pantry staples may repeat all week; "hero" ingredients may not.
- *  Marco's feedback 2026-12-27: every plan proposed broccoli — reuse
+ *  Field feedback 2026-12-27: every plan proposed broccoli — reuse
  *  scoring rewarded repeating the same hero vegetable. */
 const STAPLES = new Set([
   "onion", "garlic", "olive_oil", "lemon", "butter", "flour", "sugar",
@@ -621,7 +621,7 @@ function daysUntil(dateIso: string, today: Date): number {
 
 
 /* ---------------- CR25: inventory first ----------------
- * Marco: "prima finisci tutto quello che abbiamo a casa, poi compriamo".
+ * Rule: "prima finisci tutto quello che abbiamo a casa, poi compriamo".
  * Diagnosis of the old scoring: inventory only entered as a per-ingredient
  * urgency bonus (balanced: max ~2.5 points per ingredient, long-life 0.25),
  * with no quantities, no stock depletion during the week, and no penalty
@@ -952,7 +952,7 @@ export function generatePlan(input: GenerateInput): PlanSlot[] {
     const rand = mulberry32(settings.seed * 1000 + iter * 7919);
     const slots: PlanSlot[] = [];
     const usedIngredients = new Map<string, number>();
-    // Variety is tracked PER diet-profile group: Marco's week, Linda's
+    // Variety is tracked PER diet-profile group: the reported week, another's
     // week and the kids' week must each be varied on their own.
     const groupUsedRecipes = new Map<string, Map<string, number>>();
     const groupHeroUse = new Map<string, Map<string, number>>();
@@ -1301,6 +1301,11 @@ export function generatePlan(input: GenerateInput): PlanSlot[] {
                 (l) => l.remaining > 0 && (l.location === "freezer" || l.days >= pos - 1)))
               || (r.source === "custom" && (r.mainProtein === "meat" || r.mainProtein === "fish")
                 && !r.ingredients.length))) score -= 35;
+            // Little cooking time on working days (Mon-Fri).
+            if (day <= 4 && meal === "dinner" && settings.maxWeekdayMinutes <= 45) {
+              if (LONG_RECIPES.has(r.id)) score -= 30;
+              else if (r.source === "themealdb") score -= 6; // unknown time
+            }
             // Weather (MET Norway, when available): hot -> cold dishes,
             // cold -> hot dishes. No data, no influence.
             const temp = input.weatherByDay?.[day];
@@ -1632,7 +1637,7 @@ export function buildShoppingList(
 
 /** CR15 cook-less metrics: distinct preparations cooked in the week
  *  (lunch+dinner, leftovers excluded) and repeat cooks of the same dish
- *  without a leftover relation — the number Marco complained about. */
+ *  without a leftover relation — the number that was reported as a problem. */
 export function planPreparations(
   slots: PlanSlot[], persons: Person[],
 ): { preparations: number; repeatCooks: number; leftoverUses: number } {

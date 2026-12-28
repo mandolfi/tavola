@@ -11,7 +11,7 @@ const item = (patch: Partial<InventoryItem>): InventoryItem => ({
   location: "fridge", expiresOn: "2026-12-29", expiryBucket: "thisWeek",
   ...patch,
 });
-// Marco's screenshot case: same food twice, different expiries.
+// the reported screenshot case: same food twice, different expiries.
 const eggsSoon = item({ id: "eggs-1" });
 const eggsLater = item({ id: "eggs-2", expiresOn: "2027-01-06", expiryBucket: "nextWeek" });
 const milk = item({

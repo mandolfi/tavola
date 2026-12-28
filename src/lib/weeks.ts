@@ -2,8 +2,9 @@
 // (`nextSlots`). Who eats at home is the family default, plus exceptions that
 // belong to one week only.
 import {
-  expandPresence, generatePlan, repairLeftovers, slotVariants, type MealType, type Person,
+  expandPresence, generatePlan, repairLeftovers, slotVariants, type InventoryItem, type MealType, type Person,
 } from "./core";
+import { consume, mealKey, mealNeeds, putBack } from "./pantry";
 import type { HouseholdState } from "./state";
 
 export type WeekId = "current" | "next";
@@ -73,14 +74,39 @@ export function planNextWeek(state: HouseholdState, weatherByDay?: Weather): Hou
   const settings = { ...state.settings, seed: state.settings.seed + 1 };
   return {
     ...state, settings, accepted: false, purchases: {}, checked: [], packOverrides: {},
+    shopChoice: {}, noHome: {},
     nextPresence: {},
     nextSlots: generatePlan({
-      persons: state.persons, inventory: state.inventory, settings, fixedMeals: state.fixedMeals,
+      persons: state.persons, inventory: projectedInventory(state), settings, fixedMeals: state.fixedMeals,
       avoidRecipeIds: [...new Set(state.slots.flatMap((x) =>
         slotVariants(x, state.persons).map((v) => v.recipeId)))],
       weatherByDay,
     }),
   };
+}
+
+/** What will be left for next week: today's stock minus this week's meals
+ *  not yet marked as eaten. */
+export function projectedInventory(state: HouseholdState): InventoryItem[] {
+  const persons = weekPersons(state.persons, state.presence);
+  return consume(state.inventory, mealNeeds(state.slots, persons, state.fixedMeals,
+    (day, meal) => !state.eaten[mealKey(day, meal)])).inventory;
+}
+
+/** Mark a meal of the current week as eaten, or take the mark back. */
+export function toggleEaten(state: HouseholdState, day: number, meal: MealType): HouseholdState {
+  const key = mealKey(day, meal);
+  const eaten = { ...state.eaten };
+  if (eaten[key]) {
+    const inventory = putBack(state.inventory, eaten[key]);
+    delete eaten[key];
+    return { ...state, eaten, inventory };
+  }
+  const { inventory, taken } = consume(state.inventory, mealNeeds(
+    state.slots, weekPersons(state.persons, state.presence), state.fixedMeals,
+    (d, m) => d === day && m === meal));
+  eaten[key] = taken;
+  return { ...state, eaten, inventory };
 }
 
 /** The next week becomes the current one and its shopping is over. */
@@ -89,5 +115,7 @@ export function closeWeek(state: HouseholdState): HouseholdState {
   return {
     ...state, slots: state.nextSlots, presence: state.nextPresence, nextSlots: [], nextPresence: {},
     purchases: {}, checked: [], packOverrides: {}, customItems: [],
+    shopChoice: {}, noHome: {}, eaten: {},
+    currentSkips: Object.entries(state.shopChoice).filter(([, c]) => c === "skip").map(([k]) => k),
   };
 }

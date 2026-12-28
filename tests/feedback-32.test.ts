@@ -1,5 +1,5 @@
 // CR32 — grocery assistant: plan -> Picnic -> supermarket residue,
-// departments in Marco's exact order, per-dish allocation, persistence.
+// departments in the usual store order, per-dish allocation, persistence.
 // CR33 — week grid is back on mobile (source-level guard: no one-day view).
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
@@ -22,7 +22,7 @@ function plannedState() {
 }
 
 describe("CR32 departments", () => {
-  it("exact department order Marco asked for", () => {
+  it("exact department order asked for", () => {
     expect(DEPARTMENTS.map((d) => d.names.it)).toEqual([
       "Frutta", "Verdura", "Carne / frigorifero", "Formaggi", "Prosciutti",
       "Latticini frigo, yogurt, skyr…", "Uova", "Colazione", "Pane",

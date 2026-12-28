@@ -16,7 +16,7 @@ const mk = (id: string, age: number, diets: Person["diets"], lunch = true,
   presenceDays: presence(lunch), breakfast: { preset: "milkCereals" }, ...extra,
 });
 
-/** Generic family mirroring the rules Marco described (no real data in
+/** Generic family mirroring the rules were described (no real data in
  *  code): vegetarian adult, standard adult, kid, kid who eats a short
  *  accepted list and no rice. */
 export const family25: Person[] = [
