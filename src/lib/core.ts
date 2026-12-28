@@ -1,4 +1,5 @@
 import { INGREDIENTS, RECIPES, ingredientById, type Recipe } from "./recipes";
+import { WEEK_ROWS, weekPos } from "./week-order";
 import {
   isFastFoodName, mealTypesForExternal, translateMealName,
 } from "./themealdb";
@@ -1005,7 +1006,7 @@ export function generatePlan(input: GenerateInput): PlanSlot[] {
     for (const fixed of input.fixedMeals ?? []) {
       const servings = servingsFor(persons, fixed.day, fixed.meal);
       for (const item of fixedMealItems(fixed)) {
-        deductStock(item.ingredientId, item.qty * servings, fixed.day);
+        deductStock(item.ingredientId, item.qty * servings, weekPos(fixed.day, fixed.meal));
       }
     }
     /** CR25 primary score: how much of this dish is already at home,
@@ -1070,10 +1071,12 @@ export function generatePlan(input: GenerateInput): PlanSlot[] {
       bump(groupCuisineUse, groupKey, r.cuisine);
     };
 
-    for (let day = 0; day < 7; day++) {
+    for (const row of WEEK_ROWS) {
+      const day = row.day;
       const dayProteinByGroup = new Map<string, string>();
-      for (const meal of meals) {
+      for (const meal of meals.filter((m) => row.meals.includes(m))) {
         const key = `${day}-${meal}`;
+        const pos = weekPos(day, meal);
         if (servingsFor(persons, day, meal) <= 0) {
           slots.push({ day, meal, recipeId: null, locked: false, skipped: true, servingsOverride: null, leftover: false });
           continue;
@@ -1106,7 +1109,7 @@ export function generatePlan(input: GenerateInput): PlanSlot[] {
           for (const v of slotVariants(keep, persons)) {
             if (!v.leftover) cookedRecipes.set(v.recipeId, (cookedRecipes.get(v.recipeId) ?? 0) + 1);
             const r = allRecipes().find((x) => x.id === v.recipeId);
-            if (r) deductRecipe(r, variantServings(keep, v, persons), day);
+            if (r) deductRecipe(r, variantServings(keep, v, persons), pos);
           }
           if (meal === "lunch" || meal === "dinner") {
             todayCookedVariants.push({ variants: slotVariants(keep, persons), from: { day, meal } });
@@ -1139,7 +1142,7 @@ export function generatePlan(input: GenerateInput): PlanSlot[] {
           chosenRecipes.push(r);
           const gk = groupPersons(eaters)[0]?.key ?? "standard";
           noteUse(gk, r);
-          deductRecipe(r, eaters.reduce((a, p) => a + adultEquivalent(p.age), 0), day);
+          deductRecipe(r, eaters.reduce((a, p) => a + adultEquivalent(p.age), 0), pos);
           if (meal === "dinner") {
             groupPrevDinner.set(gk, { protein: r.mainProtein, cuisine: r.cuisine });
             if (hasMeat(r)) {
@@ -1159,7 +1162,7 @@ export function generatePlan(input: GenerateInput): PlanSlot[] {
 
           // Planned leftovers (CR15+CR19): only from the PREVIOUS day.
           // Same-day lunch -> dinner leftovers are forbidden.
-          const leftoverOptions = day > 0 && (meal === "lunch" || meal === "dinner")
+          const leftoverOptions = pos > 0 && (meal === "lunch" || meal === "dinner")
             ? prevDayVariants : [];
           const leftoverSource = leftoverOptions.length
             ? {
@@ -1168,7 +1171,7 @@ export function generatePlan(input: GenerateInput): PlanSlot[] {
               }
             : null;
           if (leftoverSource && leftoverCount < 5
-            && (lastLeftoverDay.get(gk) ?? -9) < day - 1) {
+            && (lastLeftoverDay.get(gk) ?? -9) < pos - 1) {
             const options = leftoverSource.variants
               .filter((v) => !v.leftover)
               .map((v) => ({ v, r: allRecipes().find((x) => x.id === v.recipeId) }))
@@ -1212,10 +1215,10 @@ export function generatePlan(input: GenerateInput): PlanSlot[] {
                 });
                 chosenRecipes.push(pick.r);
                 noteUse(gk, pick.r);
-                deductRecipe(pick.r, groupServings(group), day);
+                deductRecipe(pick.r, groupServings(group), pos);
                 totalScore += 16; // zero cooking beats a new preparation
                 leftoverCount++;
-                lastLeftoverDay.set(gk, day);
+                lastLeftoverDay.set(gk, pos);
                 continue;
               }
             }
@@ -1256,7 +1259,7 @@ export function generatePlan(input: GenerateInput): PlanSlot[] {
           for (const r of candidates) {
             // CR25: inventory coverage is the primary criterion; local
             // and TheMealDB recipes compete on what is at home.
-            let score = inventoryScore(r, groupServings(group), day)
+            let score = inventoryScore(r, groupServings(group), pos)
               * (settings.objective === "zeroWaste" ? 1.7 : 1)
               + rand() * 2.4 + affinityFor(gk, r.id);
             if (avoid.has(r.id)) score -= 70; // cooked last week (CR40 scale)
@@ -1292,10 +1295,10 @@ export function generatePlan(input: GenerateInput): PlanSlot[] {
             if ((groupDishSlots.get(gk)?.get(r.id) ?? 0) >= 2) score -= 60;
             // Fresh meat/fish bought at the weekend: cooked by Tuesday,
             // never Wed-Fri (freezer stock is exempt, it is not fresh).
-            if (day >= 2 && day <= 4 && (r.ingredients.some((i) =>
+            if (((day >= 2 && day <= 4) || pos === 7) && (r.ingredients.some((i) =>
               FRESH_PROTEIN_IDS.has(i.id)
               && !lotsCovering(lots, i.id).some(
-                (l) => l.remaining > 0 && (l.location === "freezer" || l.days >= day - 1)))
+                (l) => l.remaining > 0 && (l.location === "freezer" || l.days >= pos - 1)))
               || (r.source === "custom" && (r.mainProtein === "meat" || r.mainProtein === "fish")
                 && !r.ingredients.length))) score -= 35;
             // Weather (MET Norway, when available): hot -> cold dishes,
@@ -1346,7 +1349,7 @@ export function generatePlan(input: GenerateInput): PlanSlot[] {
               if (used >= 2) {
                 // CR25: variety yields to using up stocked heroes.
                 const urgency = expiring.get(h) ?? 0;
-                const stocked = usableLots(h, day).length > 0;
+                const stocked = usableLots(h, pos).length > 0;
                 const relief = stocked && urgency >= 0.6 ? 0.3
                   : settings.objective === "zeroWaste" ? 1 - urgency * 0.5 : 1;
                 score -= (used - 1) * (used - 1) * 22 * relief;
@@ -1433,7 +1436,7 @@ export function generatePlan(input: GenerateInput): PlanSlot[] {
           variants.push({ personIds: group.persons.map((p) => p.id), recipeId: r.id });
           chosenRecipes.push(r);
           noteUse(gk, r);
-          deductRecipe(r, groupServings(group), day);
+          deductRecipe(r, groupServings(group), pos);
           totalScore += chosenScore;
           if (meal === "dinner") {
             groupPrevDinner.set(gk, { protein: r.mainProtein, cuisine: r.cuisine });
@@ -1800,14 +1803,15 @@ export function alternativesFor(
 export function leftoverSourceFor(
   slots: PlanSlot[], persons: Person[], slot: PlanSlot, variant: MealVariant,
 ): { day: number; meal: MealType } | null {
-  if (slot.day <= 0) return null;
+  const pos = weekPos(slot.day, slot.meal);
+  if (pos <= 0) return null;
   for (const meal of ["dinner", "lunch"] as MealType[]) {
-    const source = slots.find((x) => x.day === slot.day - 1 && x.meal === meal);
+    const source = slots.find((x) => x.meal === meal && weekPos(x.day, x.meal) === pos - 1);
     if (!source || source.skipped || source.fixedMealId || source.fixedBreakfast) continue;
     const hit = slotVariants(source, persons).some((v) =>
       !v.leftover && v.recipeId === variant.recipeId
       && v.personIds.some((id) => variant.personIds.includes(id)));
-    if (hit) return { day: slot.day - 1, meal };
+    if (hit) return { day: source.day, meal };
   }
   return null;
 }
@@ -1859,7 +1863,7 @@ export function leftoverExtraServings(
 ): number {
   let extra = 0;
   for (const slot of slots) {
-    if (slot.day !== day + 1) continue;
+    if (weekPos(slot.day, slot.meal) !== weekPos(day, meal) + 1) continue;
     for (const v of slotVariants(slot, persons)) {
       if (v.leftover && v.recipeId === recipeId
         && v.leftoverFrom?.day === day && v.leftoverFrom?.meal === meal
@@ -1936,7 +1940,8 @@ export function planNeedsRepair(
   if (persons.length && repairLeftovers(slots, persons).changed) return true;
   return slots.some((slot) =>
     (slot.variants ?? []).some((v) =>
-      v.leftover && v.leftoverFrom && v.leftoverFrom.day >= slot.day));
+      v.leftover && v.leftoverFrom
+        && weekPos(v.leftoverFrom.day, v.leftoverFrom.meal) >= weekPos(slot.day, slot.meal)));
 }
 
 export const ALL_INGREDIENTS = INGREDIENTS;

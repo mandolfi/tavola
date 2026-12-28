@@ -20,7 +20,9 @@ import {
 } from "@/lib/week-nav";
 import { emptyCustomRecipe } from "@/lib/custom-recipes";
 import type { Recipe } from "@/lib/recipes";
+import { addPersonToMeal, presenceKey, type Presence, type WeekView } from "@/lib/weeks";
 import type { HouseholdState } from "@/lib/state";
+import { WEEK_ROWS } from "@/lib/week-order";
 import { t, type DictKey } from "@/lib/i18n";
 
 const MEAL_ICON: Record<string, string> = {
@@ -30,17 +32,19 @@ const firstName = (name: string) =>
   (name || "—").replace(/\s*\(demo\)/i, "").split(" ")[0];
 
 interface Move { day: number; meal: MealType; personIds: string[]; dish: string }
-const DAYS = [0, 1, 2, 3, 4, 5, 6];
 
 export default function WeekGrid({ locale, state, slots, update, onSelect }: {
-  locale: Locale; state: HouseholdState; slots: PlanSlot[];
-  update: (fn: (s: HouseholdState) => HouseholdState) => void;
+  locale: Locale; state: WeekView; slots: PlanSlot[];
+  update: (fn: (s: WeekView) => WeekView) => void;
   onSelect: (slot: PlanSlot) => void;
 }) {
   const today = todayIndex();
   const [dragging, setDragging] = useState<Move | null>(null);
   const [activeMeal, setActiveMeal] = useState(2); // dinner
-  const [undoSlots, setUndoSlots] = useState<PlanSlot[] | null>(null);
+  const [undo, setUndo] = useState<{ slots: PlanSlot[]; weekPresence: Presence } | null>(null);
+  const remember = () => setUndo({ slots, weekPresence: state.weekPresence });
+  const present = (day: number, meal: MealType, personId: string, value: boolean, st: WeekView) =>
+    ({ ...st.weekPresence, [presenceKey(day, meal, personId)]: value });
   const [message, setMessage] = useState("");
   const [pinning, setPinning] = useState<{ day: number; meal: MealType } | null>(null);
   const scroller = useRef<HTMLDivElement>(null);
@@ -96,13 +100,13 @@ export default function WeekGrid({ locale, state, slots, update, onSelect }: {
       setMessage(t(locale, `week.moveError.${result.error}` as DictKey));
       return;
     }
-    setUndoSlots(slots);
+    remember();
     update((s) => ({ ...s, accepted: false, slots: result.slots }));
     setMessage(t(locale, "week.moved"));
   };
 
   const onTogglePin = (day: number, meal: MealType, personIds: string[]) => {
-    setUndoSlots(slots);
+    remember();
     update((st) => ({ ...st, accepted: false, slots: toggleVariantPin(slots, day, meal, personIds) }));
   };
 
@@ -112,14 +116,28 @@ export default function WeekGrid({ locale, state, slots, update, onSelect }: {
     if (warnings.length && !window.confirm(t(locale, "pin.warning", {
       rules: warnings.map((w) => t(locale, `pin.warn.${w}` as DictKey)).join(", "),
     }))) return;
-    setUndoSlots(slots);
-    update((st) => ({ ...st, accepted: false, slots: addEater(slots, state.persons, day, meal, personIds, person.id) }));
+    remember();
+    update((st) => ({ ...st, accepted: false, weekPresence: present(day, meal, person.id, true, st),
+      slots: addEater(slots, state.persons, day, meal, personIds, person.id) }));
   };
 
   const onRemoveEater = (day: number, meal: MealType, personIds: string[], personId: string) => {
-    setUndoSlots(slots);
+    remember();
     setMessage("");
-    update((st) => ({ ...st, accepted: false, slots: removeEater(slots, state.persons, day, meal, personIds, personId) }));
+    update((st) => ({ ...st, accepted: false, weekPresence: present(day, meal, personId, false, st),
+      slots: removeEater(slots, state.persons, day, meal, personIds, personId) }));
+  };
+
+  // breakfasts and fixed meals have no dish of their own: only presence changes
+  const onPresence = (day: number, meal: MealType, personId: string, value: boolean) => {
+    remember();
+    setMessage("");
+    update((st) => ({ ...st, accepted: false, weekPresence: present(day, meal, personId, value, st) }));
+  };
+  const onAddToEmpty = (day: number, meal: MealType, personId: string) => {
+    remember();
+    setMessage("");
+    update((st) => ({ ...addPersonToMeal(st, day, meal, personId), accepted: false }));
   };
 
   return (
@@ -135,13 +153,13 @@ export default function WeekGrid({ locale, state, slots, update, onSelect }: {
           </button>
         ))}
       </nav>
-      {(message || undoSlots) && (
+      {(message || undo) && (
         <p role="status" className="mt-2 flex flex-wrap items-center gap-3 rounded-2xl bg-parchment px-4 py-2 text-sm font-bold text-deepgreen">
           {message}
-          {undoSlots && (
+          {undo && (
             <button className="chip min-h-11 px-3" onClick={() => {
-              update((s) => ({ ...s, accepted: false, slots: undoSlots }));
-              setUndoSlots(null);
+              update((s) => ({ ...s, accepted: false, ...undo }));
+              setUndo(null);
               setMessage("");
             }}>
               ↩ {t(locale, "week.undo")}
@@ -162,18 +180,19 @@ export default function WeekGrid({ locale, state, slots, update, onSelect }: {
                 {MEAL_ICON[meal]} {t(locale, `meal.${meal}` as DictKey)}
               </h2>
             ))}
-            {DAYS.map((day) => (
-              <Fragment key={day}>
+            {WEEK_ROWS.map(({ day, meals }, row) => (
+              <Fragment key={row}>
                 <h3 className="hidden pt-2 font-display text-lg text-deepgreen lg:block">
                   {t(locale, `day.${day}` as DictKey)}
                   {day === today && (
                     <span className="block text-xs font-bold uppercase text-terracotta">{t(locale, "week.today")}</span>
                   )}
                   <span className="block font-body text-xs font-semibold text-ink/55">
-                    {t(locale, "week.dayPrep", { n: dayPreparations(slots, day) })}
+                    {t(locale, "week.dayPrep", { n: dayPreparations(slots.filter((x) => meals.includes(x.meal)), day) })}
                   </span>
                 </h3>
                 {WEEK_MEALS.map((meal) => {
+                  if (!meals.includes(meal)) return <span key={meal} />;
                   const slot = slots.find((x) => x.day === day && x.meal === meal);
                   return (
                     <WeekCell key={meal} locale={locale} day={day} meal={meal}
@@ -181,7 +200,7 @@ export default function WeekGrid({ locale, state, slots, update, onSelect }: {
                       fixed={state.fixedMeals.find((f) => f.id === slot?.fixedMealId)}
                       persons={state.persons} dragging={dragging}
                       onSelect={onSelect} onTogglePin={onTogglePin} onAddEater={onAddEater}
-                      onRemoveEater={onRemoveEater}
+                      onRemoveEater={onRemoveEater} onPresence={onPresence} onAddToEmpty={onAddToEmpty}
                       onPin={(d, m) => setPinning({ day: d, meal: m })} />
                   );
                 })}
@@ -205,7 +224,7 @@ export default function WeekGrid({ locale, state, slots, update, onSelect }: {
           day={pinning.day} meal={pinning.meal}
           onCancel={() => setPinning(null)}
           onDone={(nextSlots, newRecipe) => {
-            setUndoSlots(slots);
+            remember();
             update((st) => ({
               ...st, accepted: false, slots: nextSlots,
               customRecipes: newRecipe
@@ -235,7 +254,7 @@ function DishCard({ move, disabled, className, children }: {
   );
 }
 
-function WeekCell({ locale, day, meal, today, slot, slots, fixed, persons, dragging, onSelect, onTogglePin, onAddEater, onRemoveEater, onPin }: {
+function WeekCell({ locale, day, meal, today, slot, slots, fixed, persons, dragging, onSelect, onTogglePin, onAddEater, onRemoveEater, onPresence, onAddToEmpty, onPin }: {
   locale: Locale; day: number; meal: MealType; today: boolean;
   slot: PlanSlot | undefined; slots: PlanSlot[];
   fixed: FixedMeal | undefined; persons: Person[]; dragging: Move | null;
@@ -243,6 +262,8 @@ function WeekCell({ locale, day, meal, today, slot, slots, fixed, persons, dragg
   onTogglePin: (day: number, meal: MealType, personIds: string[]) => void;
   onPin: (day: number, meal: MealType) => void;
   onRemoveEater: (day: number, meal: MealType, personIds: string[], personId: string) => void;
+  onPresence: (day: number, meal: MealType, personId: string, value: boolean) => void;
+  onAddToEmpty: (day: number, meal: MealType, personId: string) => void;
   onAddEater: (day: number, meal: MealType, personIds: string[], recipeId: string, person: Person) => void;
 }) {
   const [adding, setAdding] = useState<string | null>(null);
@@ -250,6 +271,7 @@ function WeekCell({ locale, day, meal, today, slot, slots, fixed, persons, dragg
   const variants = slot ? slotVariants(slot, persons) : [];
   const present = presentPersons(persons, day, meal);
   const target = dragging && dragging.meal === meal && dragging.day !== day;
+  const absent = persons.filter((p) => !present.some((x) => x.id === p.id));
   return (
     <div ref={setNodeRef}
       data-testid={`grid-cell-${meal}-${day}`}
@@ -260,15 +282,17 @@ function WeekCell({ locale, day, meal, today, slot, slots, fixed, persons, dragg
       <div className={`mb-1.5 px-0.5 text-sm font-bold lg:hidden ${today ? "text-terracotta" : "text-deepgreen"}`}>
         {t(locale, `day.${day}` as DictKey)}{today && ` · ${t(locale, "week.today")}`}
       </div>
-      {slot?.fixedBreakfast ? (
+      {slot?.fixedBreakfast && present.length ? (
         <div className="space-y-1">
           {present.map((p) => (
-            <div key={p.id} className="rounded-xl bg-parchment/80 px-2.5 py-2 text-sm">
-              <span className="font-bold text-deepgreen">{firstName(p.name)}: </span>
-              {t(locale, `breakfast.${p.breakfast?.preset ?? "milkCereals"}` as DictKey)}
+            <div key={p.id} className="rounded-xl bg-parchment/80 px-2.5 py-1.5 text-sm">
+              <RemoveChip locale={locale} name={firstName(p.name)} onClick={() => onPresence(day, meal, p.id, false)} />
+              <span className="ml-1.5">{t(locale, `breakfast.${p.breakfast?.preset ?? "milkCereals"}` as DictKey)}</span>
               <span className="ml-1 font-bold text-olive">📌</span>
             </div>
           ))}
+          <AddPerson label={t(locale, "week.addEater")} people={absent}
+            onAdd={(id) => onPresence(day, meal, id, true)} />
         </div>
       ) : fixed ? (
         <div className="rounded-xl bg-parchment px-2.5 py-2.5">
@@ -276,14 +300,23 @@ function WeekCell({ locale, day, meal, today, slot, slots, fixed, persons, dragg
             {t(locale, `fixed.${fixed.preset}` as DictKey)}
           </span>
           <span className="ml-1.5 text-xs font-bold text-olive">
-            📌 {t(locale, "fixed.badge")}
+            {t(locale, "fixed.badge")}
           </span>
-          <span className="block text-xs text-ink/55">
-            {present.map((p) => firstName(p.name)).join(" + ")}
-          </span>
+          <div className="mt-1 flex flex-wrap gap-1">
+            {present.map((p) => (
+              <RemoveChip key={p.id} locale={locale} name={firstName(p.name)}
+                onClick={() => onPresence(day, meal, p.id, false)} />
+            ))}
+          </div>
+          <AddPerson label={t(locale, "week.addEater")} people={absent}
+            onAdd={(id) => onPresence(day, meal, id, true)} />
         </div>
-      ) : !slot || slot.skipped || !variants.length ? (
-        <div className="px-2.5 py-2.5 text-sm text-ink/50">{t(locale, "meal.out")}</div>
+      ) : !slot || slot.skipped || !variants.length || slot.fixedBreakfast ? (
+        <div className="px-2.5 py-1.5 text-sm text-ink/50">
+          {t(locale, "meal.out")}
+          <AddPerson label={t(locale, "week.addPerson")} people={persons}
+            onAdd={(id) => slot?.fixedBreakfast ? onPresence(day, meal, id, true) : onAddToEmpty(day, meal, id)} />
+        </div>
       ) : (
         <div className="grid gap-1.5 lg:grid-cols-[repeat(auto-fit,minmax(150px,1fr))]">
           {variants.map((variant) => {
@@ -309,18 +342,11 @@ function WeekCell({ locale, day, meal, today, slot, slots, fixed, persons, dragg
                 ) : (
                   <div className="mb-1 flex flex-wrap gap-1"
                     onMouseDown={(e) => e.stopPropagation()} onTouchStart={(e) => e.stopPropagation()}>
-                    {variant.personIds.map((id) => {
-                      const name = firstName(persons.find((p) => p.id === id)?.name ?? "—");
-                      return (
-                        <button key={id} type="button"
-                          className="min-h-9 rounded-full bg-white/80 px-2.5 text-xs font-bold uppercase tracking-wide text-deepgreen ring-1 ring-sand"
-                          aria-label={t(locale, "week.removeEater", { name })}
-                          title={t(locale, "week.removeEater", { name })}
-                          onClick={() => onRemoveEater(day, meal, variant.personIds, id)}>
-                          {name} <span aria-hidden="true" className="text-clay">✕</span>
-                        </button>
-                      );
-                    })}
+                    {variant.personIds.map((id) => (
+                      <RemoveChip key={id} locale={locale}
+                        name={firstName(persons.find((p) => p.id === id)?.name ?? "—")}
+                        onClick={() => onRemoveEater(day, meal, variant.personIds, id)} />
+                    ))}
                   </div>
                 )}
                 <button className="block w-full text-left"
@@ -367,7 +393,7 @@ function WeekCell({ locale, day, meal, today, slot, slots, fixed, persons, dragg
                   </span>
                 </button>
                 {meal !== "breakfast" && (() => {
-                  const others = present.filter((p) => !variant.personIds.includes(p.id));
+                  const others = persons.filter((p) => !variant.personIds.includes(p.id));
                   const key = variant.personIds.join("-");
                   if (!others.length) return null;
                   return (
@@ -403,6 +429,40 @@ function WeekCell({ locale, day, meal, today, slot, slots, fixed, persons, dragg
         <button className="chip mt-1.5 min-h-11 px-3 text-sm"
           onClick={() => onPin(day, meal)}>
           {t(locale, "pin.add")}
+        </button>
+      )}
+    </div>
+  );
+}
+
+function RemoveChip({ locale, name, onClick }: { locale: Locale; name: string; onClick: () => void }) {
+  return (
+    <button type="button"
+      className="min-h-9 rounded-full bg-white/80 px-2.5 text-xs font-bold uppercase tracking-wide text-deepgreen ring-1 ring-sand"
+      aria-label={t(locale, "week.removeEater", { name })} title={t(locale, "week.removeEater", { name })}
+      onClick={onClick}>
+      {name} <span aria-hidden="true" className="text-clay">✕</span>
+    </button>
+  );
+}
+
+/** "+ …" that opens into one button per person. */
+function AddPerson({ label, people, onAdd }: {
+  label: string; people: Person[]; onAdd: (personId: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  if (!people.length) return null;
+  return (
+    <div className="mt-1 flex flex-wrap justify-center gap-1">
+      {open ? people.map((p) => (
+        <button key={p.id} type="button" className="chip min-h-11 px-3 text-sm"
+          onClick={() => { setOpen(false); onAdd(p.id); }}>
+          + {firstName(p.name)}
+        </button>
+      )) : (
+        <button type="button" className="min-h-9 px-2 text-xs font-bold text-olive underline-offset-4 hover:underline"
+          onClick={() => setOpen(true)}>
+          + {label}
         </button>
       )}
     </div>

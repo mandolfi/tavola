@@ -12,7 +12,13 @@ export interface HouseholdState {
   persons: Person[];
   inventory: InventoryItem[];
   settings: PlanSettings;
+  /** the week being eaten */
   slots: PlanSlot[];
+  /** the week being prepared; empty until planned */
+  nextSlots: PlanSlot[];
+  /** who eats at home, exceptions for one week only (see weeks.ts) */
+  presence: Record<string, boolean>;
+  nextPresence: Record<string, boolean>;
   accepted: boolean;
   customItems: { id: string; name: string; qty: number }[];
   checked: string[];
@@ -68,6 +74,9 @@ export function demoState(): HouseholdState {
     inventory,
     settings: { objective: "zeroWaste", recipeSource: "both", budget: null, maxWeekdayMinutes: 40, vegetarianDays: 1, includeSnack: false, seed: 7 },
     slots: [],
+    nextSlots: [],
+    presence: {},
+    nextPresence: {},
     accepted: false,
     customItems: [],
     checked: [],
@@ -104,6 +113,9 @@ export function emptyState(): HouseholdState {
     inventory: [],
     settings: { objective: "balanced", recipeSource: "both", budget: null, maxWeekdayMinutes: 40, vegetarianDays: 1, includeSnack: false, seed: 1 },
     slots: [],
+    nextSlots: [],
+    presence: {},
+    nextPresence: {},
     accepted: false,
     customItems: [],
     checked: [],
@@ -153,6 +165,10 @@ export function normalizeState(raw: unknown): HouseholdState {
     // CR18: a saved plan that violates a fixed meal is repaired on load.
     // CR38: orphan leftovers in saved plans are repaired on load.
     slots: repairLeftovers(enforceFixedMeals(rawSlots, fixedMeals).slots, persons).slots,
+    nextSlots: Array.isArray(r.nextSlots) && r.nextSlots.length
+      ? repairLeftovers(enforceFixedMeals(r.nextSlots, fixedMeals).slots, persons).slots : [],
+    presence: r.presence ?? {},
+    nextPresence: r.nextPresence ?? {},
     customItems: Array.isArray(r.customItems) ? r.customItems : [],
     checked: Array.isArray(r.checked) ? r.checked : [],
     packOverrides: r.packOverrides ?? {},

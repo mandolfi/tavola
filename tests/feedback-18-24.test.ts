@@ -101,7 +101,7 @@ describe("CR19 leftovers only the next day", () => {
             if (!v.leftover) continue;
             leftoverCount++;
             expect(v.leftoverFrom).toBeDefined();
-            expect(v.leftoverFrom!.day).toBe(slot.day - 1);
+            expect(v.leftoverFrom!.day).toBe((slot.day + 6) % 7);
           }
         }
       }

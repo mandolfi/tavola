@@ -14,6 +14,7 @@ import {
   type FixedMealPreset, type InventoryItem, type Locale, type MealType, type Objective,
   type MealVariant, type Person, type PlanSlot, type RecipeSourceMode, type ShoppingItem,
 } from "@/lib/core";
+import { WEEK_ROWS, weekPos } from "@/lib/week-order";
 import { ingredientById, type Recipe } from "@/lib/recipes";
 import { demoState, emptyState, normalizeState, type HouseholdState } from "@/lib/state";
 import {
@@ -34,7 +35,9 @@ import WeekGrid, { LockButton } from "./WeekGrid";
 import type { WeatherResult } from "@/lib/weather";
 import type { City } from "@/lib/geocode";
 import OnlineShop, { type OnlineLine } from "./OnlineShop";
-import { newWeek } from "@/lib/new-week";
+import {
+  closeWeek, mergeWeek, planNextWeek, weekPersons, weekView as viewWeek, type WeekId, type WeekView,
+} from "@/lib/weeks";
 import {
   DEPARTMENTS, buildGroceryPlan,
   type GroceryItem, type GroceryStatus, type PurchaseRecord,
@@ -139,6 +142,7 @@ export default function TavolaApp({ locale, authConfigured }: { locale: Locale; 
   const [tab, setTab] = useState<Tab>("week");
   const [weekView, setWeekView] = useState<"grid" | "list">("grid");
   const [selected, setSelected] = useState<PlanSlot | null>(null);
+  const [weekId, setWeekId] = useState<WeekId>("current");
   const syncTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
@@ -178,16 +182,17 @@ export default function TavolaApp({ locale, authConfigured }: { locale: Locale; 
   // The planner is slow: run it only on the tabs that show the plan, so that
   // editing who eats at home stays instant.
   const needsPlan = tab === "week" || tab === "shopping";
-  const slots = useMemo(() => {
+  const currentSlots = useMemo(() => {
     if (!state) return [];
     if (!needsPlan) return state.slots;
     // CR11 migration: old single-dish plans in multi-profile households
     // regenerate unlocked slots into per-group variants (locked kept).
-    if (state.slots.length && !planNeedsVariantMigration(state.slots, state.persons)) {
+    const persons = weekPersons(state.persons, state.presence);
+    if (state.slots.length && !planNeedsVariantMigration(state.slots, persons)) {
       return state.slots;
     }
     return generatePlan({
-      persons: state.persons, inventory: state.inventory, settings: state.settings,
+      persons, inventory: state.inventory, settings: state.settings,
       existing: state.slots, fixedMeals: state.fixedMeals,
     });
     // externalTick: recompute when TheMealDB recipes arrive
@@ -196,17 +201,18 @@ export default function TavolaApp({ locale, authConfigured }: { locale: Locale; 
 
   // Keep a freshly computed plan, or every later render computes it again.
   useEffect(() => {
-    if (needsPlan && state?.onboarded && !state.slots.length && slots.length) {
-      update((s) => ({ ...s, slots }));
+    if (needsPlan && state?.onboarded && !state.slots.length && currentSlots.length) {
+      update((s) => ({ ...s, slots: currentSlots }));
     }
-  }, [needsPlan, state?.onboarded, state?.slots.length, slots, update]);
+  }, [needsPlan, state?.onboarded, state?.slots.length, currentSlots, update]);
 
   useEffect(() => {
+    const persons = state ? weekPersons(state.persons, state.presence) : [];
     if (state && state.onboarded
-      && (!state.slots.length || planNeedsVariantMigration(state.slots, state.persons)
-        || planNeedsRepair(state.slots, state.fixedMeals, state.persons))) {
+      && (!state.slots.length || planNeedsVariantMigration(state.slots, persons)
+        || planNeedsRepair(state.slots, state.fixedMeals, persons))) {
       update((s) => ({ ...s, slots: generatePlan({
-        persons: s.persons, inventory: s.inventory, settings: s.settings,
+        persons: weekPersons(s.persons, s.presence), inventory: s.inventory, settings: s.settings,
         existing: s.slots, fixedMeals: s.fixedMeals,
       }) }));
     }
@@ -215,13 +221,23 @@ export default function TavolaApp({ locale, authConfigured }: { locale: Locale; 
 
   if (!state) return <main className="p-10 text-center">{t(locale, "common.loading")}</main>;
 
-  const totals = planTotals(slots, state.persons, state.inventory, state.fixedMeals);
-  const coverage = inventoryCoverage(slots, state.persons, state.inventory, state.fixedMeals, new Date(), state.settings.recipeSource);
+  // the shop is for the next week as soon as it has a plan
+  const shown: WeekId = tab === "shopping" ? (state.nextSlots.length ? "next" : "current") : weekId;
+  const view = viewWeek({ ...state, slots: currentSlots }, shown);
+  const slots = view.slots;
+  const updateWeek = (fn: (v: WeekView) => WeekView) => update((s) => {
+    const v = viewWeek(s, shown);
+    return mergeWeek(s, v, fn(v), shown);
+  });
+  const updateView = (fn: (s: HouseholdState) => HouseholdState) => updateWeek((v) => fn(v) as WeekView);
+
+  const totals = planTotals(slots, view.persons, state.inventory, state.fixedMeals);
+  const coverage = inventoryCoverage(slots, view.persons, state.inventory, state.fixedMeals, new Date(), state.settings.recipeSource);
   const covNames = (items: { ingredientId: string; name: string }[]) =>
     items.map((x) => ingredientById.get(x.ingredientId)?.names[locale] ?? x.name).join(", ");
 
   const regenerate = (settings = state.settings) =>
-    update((s) => ({
+    updateView((s) => ({
       ...s, settings, accepted: false,
       slots: generatePlan({
         persons: s.persons, inventory: s.inventory, settings, existing: s.slots,
@@ -234,7 +250,7 @@ export default function TavolaApp({ locale, authConfigured }: { locale: Locale; 
     }));
 
   const patchSlot = (target: PlanSlot, patch: Partial<PlanSlot>) =>
-    update((s) => {
+    updateView((s) => {
       // CR18: a fixed meal slot cannot be swapped/skipped/unlocked.
       if (s.fixedMeals.some((f) => f.day === target.day && f.meal === target.meal)) return s;
       return {
@@ -296,19 +312,38 @@ export default function TavolaApp({ locale, authConfigured }: { locale: Locale; 
 
       {tab === "week" && (
         <section className="mt-4">
+          <div className="mb-3 flex gap-1.5" role="group" aria-label={t(locale, "app.week")}>
+            {(["current", "next"] as const).map((w) => (
+              <button key={w} aria-pressed={weekId === w} onClick={() => setWeekId(w)}
+                className={`min-h-12 flex-1 rounded-2xl px-4 font-display text-lg ring-1 sm:flex-none ${
+                  weekId === w ? "bg-terracotta text-white ring-terracotta" : "bg-white/70 text-deepgreen ring-sand"}`}>
+                {t(locale, w === "current" ? "week.current" : "week.next")}
+              </button>
+            ))}
+          </div>
+          {shown === "next" && !slots.length ? (
+            <button className="btn-primary w-full sm:w-auto"
+              onClick={() => update((s) => planNextWeek(s, weather?.tempsByWeekday))}>
+              {t(locale, "week.planNext")}
+            </button>
+          ) : (<>
             <div className="flex flex-wrap items-center gap-3">
               <button className="btn-ghost !px-4 !py-2 text-sm" onClick={() => regenerate({ ...state.settings, seed: state.settings.seed + 1 })}>
                 {t(locale, "week.regenerate")}
               </button>
-              <button className="btn-ghost !px-4 !py-2 text-sm" onClick={() => {
-                if (window.confirm(t(locale, "week.newConfirm"))) update((s) => newWeek(s, weather?.tempsByWeekday));
-              }}>
-                ↺ {t(locale, "week.new")}
-              </button>
-              <button className="btn-primary order-last w-full !py-2.5 sm:order-none sm:w-auto" onClick={() => { update((s) => ({ ...s, accepted: true })); setTab("shopping"); }}>
-                {state.accepted ? t(locale, "week.accepted") : t(locale, "week.accept")}
-              </button>
-                          <span className="ml-auto flex gap-1" role="group" aria-label="view">
+              {shown === "current" && (
+                <button className="btn-ghost !px-4 !py-2 text-sm" disabled={!state.nextSlots.length} onClick={() => {
+                  if (window.confirm(t(locale, "week.closeConfirm"))) update(closeWeek);
+                }}>
+                  ✓ {t(locale, "week.close")}
+                </button>
+              )}
+              {(shown === "next" || !state.nextSlots.length) && (
+                <button className="btn-primary order-last w-full !py-2.5 sm:order-none sm:w-auto" onClick={() => { update((s) => ({ ...s, accepted: true })); setTab("shopping"); }}>
+                  {state.accepted ? t(locale, "week.accepted") : t(locale, "week.accept")}
+                </button>
+              )}
+              <span className="ml-auto flex gap-1" role="group" aria-label="view">
                 {(["grid", "list"] as const).map((v) => (
                   <button key={v} aria-pressed={weekView === v}
                     className={`chip ${weekView === v ? "chip-on" : ""}`}
@@ -318,21 +353,25 @@ export default function TavolaApp({ locale, authConfigured }: { locale: Locale; 
                 ))}
               </span>
             </div>
+            {shown === "current" && !state.nextSlots.length && (
+              <p className="mt-2 text-sm text-ink/60">{t(locale, "week.closeNeedsNext")}</p>
+            )}
 
           {weekView === "grid" ? (
-            <WeekGrid locale={locale} state={state} slots={slots} update={update}
+            <WeekGrid key={shown} locale={locale} state={view} slots={slots} update={updateWeek}
               onSelect={setSelected} />
           ) : (
           <div className="mt-5 grid gap-4 lg:grid-cols-7 md:grid-cols-2">
-            {[0, 1, 2, 3, 4, 5, 6].map((day) => (
-              <div key={day} className="card p-3">
+            {WEEK_ROWS.map(({ day, meals }, row) => (
+              <div key={row} className="card p-3">
                 <h2 className="font-display text-lg text-deepgreen">{t(locale, `day.${day}` as DictKey)}</h2>
-                {slots.filter((s) => s.day === day).map((slot) => {
+                {slots.filter((s) => s.day === day && meals.includes(s.meal))
+                  .sort((a, b) => weekPos(a.day, a.meal) - weekPos(b.day, b.meal)).map((slot) => {
                   const fixed = state.fixedMeals.find((f) => f.id === slot.fixedMealId);
                   const breakfastPeople = slot.fixedBreakfast
-                    ? presentPersons(state.persons, slot.day, "breakfast") : [];
-                  const variants = slotVariants(slot, state.persons);
-                  const sharedBase = sharedBaseIngredients(slot, state.persons);
+                    ? presentPersons(view.persons, slot.day, "breakfast") : [];
+                  const variants = slotVariants(slot, view.persons);
+                  const sharedBase = sharedBaseIngredients(slot, view.persons);
                   const distinct = new Set(variants.map((v) => v.recipeId)).size;
                   return (
                     <div key={slot.meal}
@@ -362,7 +401,7 @@ export default function TavolaApp({ locale, authConfigured }: { locale: Locale; 
                             return (
                               <span key={variant.personIds.join("-")} className="block text-sm leading-snug">
                                 {variants.length > 1 && (
-                                  <span className="font-bold text-deepgreen">{variantNames(variant, state.persons)}: </span>
+                                  <span className="font-bold text-deepgreen">{variantNames(variant, view.persons)}: </span>
                                 )}
                                 <span className="font-semibold">{recipe?.names[locale] ?? "—"}</span>
                                 {recipe?.source === "themealdb" && (
@@ -386,7 +425,7 @@ export default function TavolaApp({ locale, authConfigured }: { locale: Locale; 
                             </span>
                           )}
                           <span className="block text-xs text-ink/55">
-                            {t(locale, "week.whoEats", { n: presentPersons(state.persons, slot.day, slot.meal).length })}
+                            {t(locale, "week.whoEats", { n: presentPersons(view.persons, slot.day, slot.meal).length })}
                           </span>
                         </span>
                       )}
@@ -398,13 +437,13 @@ export default function TavolaApp({ locale, authConfigured }: { locale: Locale; 
                             className="flex items-center">
                             {variants.length > 1 && (
                               <span className="text-[11px] font-bold text-deepgreen">
-                                {variantNames(variant, state.persons)}
+                                {variantNames(variant, view.persons)}
                               </span>
                             )}
                             <LockButton locale={locale}
                               locked={Boolean(variant.manual)}
                               dish={recipeById(variant.recipeId)?.names[locale] ?? ""}
-                              onToggle={() => update((st) => ({
+                              onToggle={() => updateView((st) => ({
                                 ...st, accepted: false,
                                 slots: toggleVariantPin(
                                   st.slots, slot.day, slot.meal, variant.personIds),
@@ -544,6 +583,7 @@ export default function TavolaApp({ locale, authConfigured }: { locale: Locale; 
           <FixedMealsEditor locale={locale} state={state} update={update}
             onChange={() => regenerate()} />
           </details>
+          </>)}
         </section>
       )}
 
@@ -567,7 +607,13 @@ export default function TavolaApp({ locale, authConfigured }: { locale: Locale; 
         </>
       )}
       {tab === "shopping" && (
-        <ShoppingTab locale={locale} state={state} slots={slots} update={update} goWeek={() => setTab("week")} />
+        <>
+          <p className="mt-4 font-display text-lg text-deepgreen">
+            {t(locale, "shop.forWeek", { week: t(locale, shown === "next" ? "week.next" : "week.current") })}
+          </p>
+          <ShoppingTab key={shown} locale={locale} state={view} slots={slots} update={updateView}
+            goWeek={() => { setWeekId(shown); setTab("week"); }} />
+        </>
       )}
       {tab === "account" && (
         <AccountTab locale={locale} state={state} update={update} authConfigured={authConfigured}
@@ -581,7 +627,7 @@ export default function TavolaApp({ locale, authConfigured }: { locale: Locale; 
 
       {selected && (
         <MealDetail locale={locale} slot={slots.find((s) => s.day === selected.day && s.meal === selected.meal) ?? selected}
-          state={state} onClose={() => setSelected(null)} patchSlot={patchSlot} />
+          state={view} onClose={() => setSelected(null)} patchSlot={patchSlot} />
       )}
     </div>
   );

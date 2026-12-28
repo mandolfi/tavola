@@ -13,6 +13,7 @@ import {
 } from "./core";
 import { CATALOG, catalogById, subgroupOf } from "./catalog";
 import { ingredientById } from "./recipes";
+import { weekPos } from "./week-order";
 
 /* ---------------- Departments (Marco's exact in-store order) ---------------- */
 
@@ -218,7 +219,8 @@ function collectDishNeeds(
 ): DishNeed[] {
   const out: DishNeed[] = [];
   const sorted = [...slots].sort(
-    (a, b) => a.day - b.day || MEAL_ORDER.indexOf(a.meal) - MEAL_ORDER.indexOf(b.meal));
+    (a, b) => weekPos(a.day, a.meal) - weekPos(b.day, b.meal)
+      || MEAL_ORDER.indexOf(a.meal) - MEAL_ORDER.indexOf(b.meal));
   // Fixed breakfasts: one aggregated dish per person for the week.
   for (const person of persons) {
     const items = breakfastItems(person);

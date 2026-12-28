@@ -297,7 +297,7 @@ describe("CR28 card moves", () => {
       persons: state.persons, inventory: state.inventory,
       settings: state.settings, fixedMeals: state.fixedMeals,
     });
-    const dinner = plan.find((s) => s.meal === "dinner" && s.variants?.length
+    const dinner = [...plan].sort((a, b) => a.day - b.day).find((s) => s.meal === "dinner" && s.variants?.length
       && !s.fixedMealId && s.variants.some((v) => !v.leftover))!;
     const variant = dinner.variants!.find((v) => !v.leftover)!;
     const targetDay = [0, 1, 2, 3, 4, 6].find((d) => d !== dinner.day
