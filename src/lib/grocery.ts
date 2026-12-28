@@ -94,7 +94,11 @@ export interface PicnicPurchase {
   productId?: string;
   productName?: string;
   packs?: number;
-  /** real unit price from Picnic, cents; absent when marked by hand */
+  /** online shop; absent on older records (Picnic) */
+  shop?: "picnic" | "knuspr";
+  /** quantity ordered in the item's unit; absent = the whole need */
+  covered?: number | null;
+  /** real unit price from the shop, cents; absent when marked by hand */
   priceCents?: number;
   /** real Picnic cart total after the add, cents, when returned */
   cartTotalCents?: number | null;
@@ -157,6 +161,8 @@ export interface GroceryItem {
   unit: "g" | "ml" | "pc" | null;
   status: GroceryStatus;
   picnic?: PicnicPurchase;
+  /** ordered online when that does not cover the whole need */
+  onlineQty?: number;
   dishes: DishRef[];
   /** CR44 declared home substitutions covering part of the need. */
   substitutions?: { ingredientId: string; name: string; qty: number }[];
@@ -296,9 +302,13 @@ export function buildGroceryPlan(input: {
   purchases?: Purchases;
   customItems?: { id: string; name: string; qty: number }[];
   packOverrides?: Record<string, number>;
+  /** when given, purchases older than 6 days belong to last week's shop */
+  today?: Date;
 }): GroceryPlan {
   const fixedMeals = input.fixedMeals ?? [];
-  const purchases = input.purchases ?? {};
+  const since = input.today ? input.today.getTime() - 6 * 24 * 3600 * 1000 : null;
+  const purchases: Purchases = Object.fromEntries(Object.entries(input.purchases ?? {})
+    .filter(([, r]) => since === null || Date.parse(r.updatedAt) >= since));
   const baseItems: ShoppingItem[] = buildShoppingList(
     input.slots, input.persons, input.inventory, fixedMeals,
   ).map((item) => ({
@@ -376,15 +386,23 @@ export function buildGroceryPlan(input: {
     });
   }
 
+  // Ordered less than needed: the rest stays on the supermarket list.
+  for (const item of items) {
+    const covered = item.status === "picnic" ? item.picnic?.covered : null;
+    if (covered == null || item.toBuy == null || covered >= item.toBuy - 0.05) continue;
+    item.status = "supermarket";
+    item.onlineQty = covered;
+    item.toBuy = round1(item.toBuy - covered);
+    item.packs = Math.ceil(item.toBuy / (item.packSize || 1) - 1e-9);
+  }
+
   // Per-dish allocation in plan order: home stock first, then Picnic
   // packs, then bought-in-person, the residue is supermarket.
   const pools = new Map<string, { home: number; picnic: number; bought: number }>();
   for (const item of items) {
     if (!item.ingredientId) continue;
     const boughtQty = item.status === "bought" ? (item.toBuy ?? 0) : 0;
-    const picnicQty = item.status === "picnic"
-      ? Math.min(item.toBuy ?? 0, (item.picnic?.packs ?? item.packs ?? 0) * (item.packSize ?? 0) || (item.toBuy ?? 0))
-      : 0;
+    const picnicQty = item.onlineQty ?? (item.status === "picnic" ? (item.toBuy ?? 0) : 0);
     pools.set(item.ingredientId, { home: item.fromHome, picnic: picnicQty, bought: boughtQty });
   }
   const dishes: GroceryDish[] = dishNeeds.map((dn) => {

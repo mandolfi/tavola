@@ -33,6 +33,7 @@ import RecipesTab from "./RecipesTab";
 import WeekGrid, { LockButton } from "./WeekGrid";
 import type { WeatherResult } from "@/lib/weather";
 import type { City } from "@/lib/geocode";
+import OnlineShop, { type OnlineLine } from "./OnlineShop";
 import {
   DEPARTMENTS, buildGroceryPlan,
   type GroceryItem, type GroceryStatus, type PurchaseRecord,
@@ -1679,19 +1680,15 @@ function ShoppingTab({ locale, state, slots, update, goWeek }: {
   const [mode, setMode] = useState<"assistant" | "supermarket" | "picnic">("picnic");
   const [customName, setCustomName] = useState("");
   const [copied, setCopied] = useState(false);
+  const [today] = useState(() => new Date());
+  const { status: picnicStatus } = usePicnicStatus();
 
   const grocery = useMemo(() => buildGroceryPlan({
     slots, persons: state.persons, inventory: state.inventory,
     fixedMeals: state.fixedMeals, purchases: state.purchases,
-    customItems: state.customItems, packOverrides: state.packOverrides,
-  }), [slots, state.persons, state.inventory, state.fixedMeals,
+    customItems: state.customItems, packOverrides: state.packOverrides, today,
+  }), [today, slots, state.persons, state.inventory, state.fixedMeals,
     state.purchases, state.customItems, state.packOverrides]);
-  const items: ShoppingItem[] = useMemo(
-    () => buildShoppingList(slots, state.persons, state.inventory, state.fixedMeals)
-      .map((item) => ({ ...item, packs: state.packOverrides[item.ingredientId] ?? item.packs })),
-    [slots, state.persons, state.inventory, state.fixedMeals, state.packOverrides],
-  );
-
   if (!state.accepted) {
     return (
       <section className="card mt-5 p-8 text-center">
@@ -1756,11 +1753,29 @@ function ShoppingTab({ locale, state, slots, update, goWeek }: {
       + (item.picnic?.productName ? ` · ${item.picnic.productName}` : "")
       + (item.picnic?.priceCents != null ? ` · ${eur(item.picnic.priceCents)}` : "");
 
-  const supermarketText = () => grocery.supermarket.flatMap((group) => [
-    DEPARTMENTS.find((d) => d.id === group.department)?.names[locale] ?? group.department,
-    ...group.items.filter((i) => i.status === "supermarket")
-      .map((i) => `- ${itemLabel(i)}${i.packs != null ? ` × ${i.packs}` : ""}`),
-  ]).join("\n");
+  const stapleText = (x: { ingredientId: string; needed: number; unit: "g" | "ml" | "pc" }) =>
+    `${ingredientById.get(x.ingredientId)?.names[locale]} ${fmtQty(x.needed, x.unit)}`;
+  const supermarketText = () => [
+    ...grocery.supermarket.flatMap((group) => {
+      const open = group.items.filter((i) => i.status === "supermarket");
+      return open.length ? [
+        DEPARTMENTS.find((d) => d.id === group.department)?.names[locale] ?? group.department,
+        ...open.map((i) => `- ${itemLabel(i)}${i.packs != null ? ` × ${i.packs}` : ""}`),
+      ] : [];
+    }),
+    ...(staples.length ? [t(locale, "online.checkHome"), ...staples.map((x) => `- ${stapleText(x)}`)] : []),
+  ].join("\n");
+  const ordered = grocery.items.filter((i) => i.status === "picnic");
+  const onlineLines: OnlineLine[] = grocery.items
+    .filter((i) => i.status === "supermarket" && !i.textual)
+    .map((i) => ({
+      key: i.key, label: itemLabel(i), department: i.department,
+      searchTermDe: (i.ingredientId
+        ? ingredientById.get(i.ingredientId)?.names.de ?? catalogById.get(i.ingredientId)?.names.de
+        : i.label) ?? i.key,
+      toBuy: i.toBuy ?? 1, unit: i.ingredientId ? i.unit : null, packs: i.packs ?? 1,
+      onlineQty: i.onlineQty ?? 0,
+    }));
 
   const coverage = inventoryCoverage(slots, state.persons, state.inventory, state.fixedMeals, new Date(), state.settings.recipeSource);
   const staples = stapleNeeds(slots, state.persons, state.fixedMeals);
@@ -1782,13 +1797,6 @@ function ShoppingTab({ locale, state, slots, update, goWeek }: {
         )}
       </p>
       <p className="mt-2 text-sm text-ink/65">{t(locale, "shop.coverage", { pct: coverage.coveragePct })}</p>
-      {staples.length > 0 && (
-        <p className="mt-2 rounded-2xl bg-parchment px-4 py-3 text-sm text-ink/75">
-          {t(locale, "shop.stapleCheck", {
-            items: staples.map((x) => `${ingredientById.get(x.ingredientId)?.names[locale]} ${fmtQty(x.needed, x.unit)}`).join(", "),
-          })}
-        </p>
-      )}
       <div className="mt-4 flex flex-wrap gap-2" role="group" aria-label={t(locale, "shop.title")}>
         {([["picnic", "grocery.picnic"], ["supermarket", "grocery.supermarket"], ["assistant", "grocery.assistant"]] as const).map(([m, label]) => (
           <button key={m} aria-pressed={mode === m} className={`chip ${mode === m ? "chip-on" : ""}`} onClick={() => setMode(m)}>
@@ -1895,6 +1903,33 @@ function ShoppingTab({ locale, state, slots, update, goWeek }: {
               </ul>
             </details>
           ))}
+          {staples.length > 0 && (
+            <div className="mt-4">
+              <p className="text-sm font-bold uppercase tracking-wide text-olive">{t(locale, "online.checkHome")}</p>
+              <p className="mt-1 text-sm text-ink/75">{staples.map(stapleText).join(", ")}</p>
+            </div>
+          )}
+          {ordered.length > 0 && (
+            <details className="mt-4">
+              <summary className="cursor-pointer text-sm font-bold uppercase tracking-wide text-olive">
+                {t(locale, "online.ordered")} ({ordered.length})
+              </summary>
+              <ul className="mt-1 divide-y divide-sand/70">
+                {ordered.map((item) => (
+                  <li key={item.key} className="flex items-center justify-between gap-2 py-2">
+                    <span className="text-sm">
+                      <span className="font-semibold">{itemLabel(item)}</span>
+                      {item.picnic?.productName && ` · ${item.picnic.productName}`}
+                      {!item.picnic?.manual && ` · ${item.picnic?.shop === "knuspr" ? "Knuspr" : "Picnic"}`}
+                    </span>
+                    <button className="chip" onClick={() => setPurchase(item.key, null)}>
+                      {t(locale, "week.undo")}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </details>
+          )}
           <div className="mt-5 flex gap-2">
             <input className="input" placeholder={t(locale, "shop.addCustom")} value={customName}
               onChange={(e) => setCustomName(e.target.value)} aria-label={t(locale, "shop.addCustom")} />
@@ -1920,34 +1955,15 @@ function ShoppingTab({ locale, state, slots, update, goWeek }: {
 
       {mode === "picnic" && (
         <>
-          <p className="mt-4 rounded-2xl bg-parchment p-4 text-sm font-semibold text-deepgreen">
-            {t(locale, "shop.realOnly")}
-          </p>
-          <PicnicCartPanel locale={locale} items={items} customItems={state.customItems}
-            alreadyPicnic={new Set(grocery.items.filter((i) => i.status === "picnic").map((i) => i.key))}
-            onAdded={(added) => update((s) => {
+          <OnlineShop locale={locale} lines={onlineLines} picnicConnected={Boolean(picnicStatus?.connected)}
+            onOrdered={(orders) => update((s) => {
               const purchases = { ...s.purchases };
-              for (const a of added) {
-                purchases[a.key] = {
-                  status: "picnic",
-                  picnic: {
-                    productId: a.productId, productName: a.productName,
-                    packs: a.packs, priceCents: a.priceCents,
-                    cartTotalCents: a.cartTotalCents,
-                  },
-                  updatedAt: new Date().toISOString(),
-                };
+              for (const { key, ...picnic } of orders) {
+                purchases[key] = { status: "picnic", picnic, updatedAt: new Date().toISOString() };
               }
               return { ...s, purchases };
             })} />
           <div className="mt-4 grid gap-4 md:grid-cols-2">
-            <div className="card p-5">
-              <h2 className="font-display text-xl text-deepgreen">{t(locale, "shop.knusprTitle")}</h2>
-              <p className="mt-2 text-sm text-ink/75">{t(locale, "shop.knusprBody")}</p>
-              <a className="btn-ghost mt-4 inline-block" href={SHOP_URLS.knuspr} target="_blank" rel="noreferrer">
-                {t(locale, "shop.openShop", { shop: "Knuspr" })}
-              </a>
-            </div>
             <div className="card p-5">
               <h2 className="font-display text-xl text-deepgreen">{t(locale, "shop.reweTitle")}</h2>
               <p className="mt-2 text-sm text-ink/75">{t(locale, "shop.reweBody")}</p>
@@ -2001,14 +2017,6 @@ function CityPicker({ locale, city, onPick }: {
 }
 
 type PicnicStatus = { configured: boolean; connected: boolean; reason?: string };
-type PicnicLine = {
-  key: string; label: string; packs: number; needsChoice: boolean; notFound: boolean;
-  selectedProductId: string | null;
-  candidates: {
-    id: string; name: string; brand: string | null; unitQuantity: string;
-    displayPriceCents: number; unitPrice: string | null; boughtBefore: boolean;
-  }[];
-};
 
 const eur = (cents: number) => `€${(cents / 100).toFixed(2)}`;
 
@@ -2097,156 +2105,6 @@ function PicnicConnect({ locale }: { locale: Locale }) {
     </div>
   );
 }
-
-function PicnicCartPanel({ locale, items, customItems, alreadyPicnic, onAdded }: {
-  locale: Locale; items: ShoppingItem[];
-  customItems: { id: string; name: string; qty: number }[];
-  /** keys already recorded as Picnic/bought — never add them twice */
-  alreadyPicnic?: Set<string>;
-  onAdded?: (added: {
-    key: string; productId: string; productName?: string; packs: number;
-    priceCents?: number; cartTotalCents?: number | null;
-  }[]) => void;
-}) {
-  const { status } = usePicnicStatus();
-  const [busy, setBusy] = useState<"" | "preview" | "add">("");
-  const [lines, setLines] = useState<PicnicLine[] | null>(null);
-  const [selections, setSelections] = useState<Record<string, string>>({});
-  const [message, setMessage] = useState("");
-  if (!status) return null;
-  const payloadItems = [
-    ...items.filter((i) => i.packs > 0 && !alreadyPicnic?.has(i.ingredientId)).map((i) => ({
-      key: i.ingredientId,
-      searchTermDe: ingredientById.get(i.ingredientId)?.names.de ?? i.ingredientId,
-      label: ingredientById.get(i.ingredientId)?.names[locale] ?? i.ingredientId,
-      packs: i.packs,
-    })),
-    ...customItems.filter((c) => c.qty > 0 && !alreadyPicnic?.has(`custom:${c.id}`)).map((c) => ({
-      key: c.id, searchTermDe: c.name, label: c.name, packs: c.qty,
-    })),
-  ];
-  return (
-    <div className="card mt-4 p-5">
-      <h2 className="font-display text-2xl text-deepgreen">{t(locale, "shop.picnicTitle")}</h2>
-      {!status.configured ? (
-        <p className="mt-2 text-sm font-semibold text-clay">{t(locale, "picnic.disabled")}</p>
-      ) : !status.connected ? (
-        <p className="mt-2 text-sm text-ink/75">{t(locale, "shop.picnicConnectFirst")}</p>
-      ) : (
-        <>
-          <button className="btn-primary mt-4" disabled={busy !== "" || !payloadItems.length} onClick={async () => {
-            setBusy("preview"); setMessage("");
-            try {
-              const res = await fetch("/api/picnic", {
-                method: "POST", headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ action: "preview", items: payloadItems }),
-              });
-              const data = await res.json().catch(() => ({})) as { lines?: PicnicLine[]; blocked?: boolean };
-              if (res.ok && data.lines) {
-                setLines(data.lines);
-                setSelections(Object.fromEntries(
-                  data.lines.filter((l) => l.selectedProductId).map((l) => [l.key, l.selectedProductId!])));
-              } else {
-                setMessage(t(locale, data.blocked ? "shop.picnicBlocked" : "shop.picnicFailed"));
-              }
-            } catch { setMessage(t(locale, "shop.picnicFailed")); }
-            setBusy("");
-          }}>
-            {busy === "preview" ? t(locale, "shop.picnicSearching") : t(locale, "shop.picnicPrepare")}
-          </button>
-          {lines && (
-            <div className="mt-5">
-              <p className="text-sm font-semibold text-deepgreen">{t(locale, "shop.picnicChoose")}</p>
-              <div className="mt-3 space-y-4">
-                {lines.map((line) => (
-                  <fieldset key={line.key} className="rounded-2xl bg-parchment/70 p-4">
-                    <legend className="px-1 font-semibold">
-                      {line.label} × {line.packs}
-                      {line.needsChoice && !line.notFound && (
-                        <span className="ml-2 rounded-full bg-amber-200 px-2 py-0.5 text-xs font-bold text-amber-900">
-                          {t(locale, "shop.picnicNeedsChoice")}
-                        </span>
-                      )}
-                    </legend>
-                    {line.notFound ? (
-                      <p className="text-sm font-semibold text-clay">{t(locale, "shop.picnicNotFound")}</p>
-                    ) : (
-                      <div className="space-y-2">
-                        {line.candidates.map((candidate) => (
-                          <label key={candidate.id} className="flex items-start gap-2 text-sm">
-                            <input type="radio" name={`picnic-${line.key}`} className="mt-1 accent-[#C0562F]"
-                              checked={selections[line.key] === candidate.id}
-                              onChange={() => setSelections((prev) => ({ ...prev, [line.key]: candidate.id }))} />
-                            <span>
-                              <span className="font-semibold">{candidate.name}</span>
-                              {candidate.brand ? ` · ${candidate.brand}` : ""} · {candidate.unitQuantity}
-                              {" · "}{eur(candidate.displayPriceCents)}
-                              {candidate.unitPrice ? ` (${candidate.unitPrice})` : ""}
-                              {candidate.boughtBefore ? ` · ${t(locale, "shop.picnicBoughtBefore")}` : ""}
-                            </span>
-                          </label>
-                        ))}
-                        <label className="flex items-start gap-2 text-sm">
-                          <input type="radio" name={`picnic-${line.key}`} className="mt-1 accent-[#C0562F]"
-                            checked={!selections[line.key]}
-                            onChange={() => setSelections((prev) => {
-                              const next = { ...prev }; delete next[line.key]; return next;
-                            })} />
-                          <span>{t(locale, "shop.picnicSkip")}</span>
-                        </label>
-                      </div>
-                    )}
-                  </fieldset>
-                ))}
-              </div>
-              <button className="btn-primary mt-5" disabled={busy !== ""} onClick={async () => {
-                setBusy("add"); setMessage("");
-                const chosen = lines
-                  .filter((line) => selections[line.key])
-                  .map((line) => ({ key: line.key, productId: selections[line.key], packs: line.packs }));
-                try {
-                  const res = await fetch("/api/picnic", {
-                    method: "POST", headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({ action: "add", selections: chosen }),
-                  });
-                  const data = await res.json().catch(() => ({})) as {
-                    added?: { key: string; productId: string; packs: number }[];
-                    blocked?: boolean; cartTotalCents?: number | null;
-                  };
-                  if (data.added?.length) {
-                    onAdded?.(data.added.map((a) => {
-                      const line = lines.find((l) => l.key === a.key);
-                      const candidate = line?.candidates.find((c) => c.id === a.productId);
-                      return {
-                        key: a.key.startsWith("custom:") || items.some((i) => i.ingredientId === a.key)
-                          ? a.key : `custom:${a.key}`,
-                        productId: a.productId, productName: candidate?.name,
-                        packs: a.packs, priceCents: candidate?.displayPriceCents,
-                        cartTotalCents: data.cartTotalCents ?? null,
-                      };
-                    }));
-                  }
-                  if (data.blocked) setMessage(t(locale, "shop.picnicBlocked"));
-                  else if (res.ok) {
-                    setMessage(t(locale, "shop.picnicDone", {
-                      n: data.added?.length ?? 0,
-                      total: data.cartTotalCents != null ? eur(data.cartTotalCents) : "—",
-                    }));
-                  } else setMessage(t(locale, "shop.picnicFailed"));
-                } catch { setMessage(t(locale, "shop.picnicFailed")); }
-                setBusy("");
-              }}>
-                {busy === "add" ? t(locale, "shop.picnicAdding") : t(locale, "shop.picnicAdd")}
-              </button>
-            </div>
-          )}
-        </>
-      )}
-      {message && <p role="status" className="mt-4 rounded-2xl bg-parchment p-4 text-sm font-semibold text-deepgreen">{message}</p>}
-    </div>
-  );
-}
-
 
 function AccountTab({ locale, state, update, authConfigured, onSignOut }: {
   locale: Locale; state: HouseholdState;
