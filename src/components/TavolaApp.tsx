@@ -101,9 +101,10 @@ export default function TavolaApp({ locale, authConfigured }: { locale: Locale; 
   useEffect(() => {
     if (state?.externalRecipes?.length) setExtraRecipes(state.externalRecipes);
   }, [state?.externalRecipes]);
-  useEffect(() => {
-    setCustomRecipes(customRecipesToRecipes(state?.customRecipes ?? []));
-  }, [state?.customRecipes]);
+  // Registered during render, not in an effect: the first paint after a load
+  // or a new quick dish must already know the dish names.
+  useMemo(() => setCustomRecipes(customRecipesToRecipes(state?.customRecipes ?? [])),
+    [state?.customRecipes]);
   useEffect(() => {
     let cancelled = false;
     fetch("/api/recipes/themealdb")

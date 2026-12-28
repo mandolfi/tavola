@@ -7,6 +7,7 @@ body { @apply bg-cream text-ink font-body antialiased; overflow-x: clip; }
 :focus-visible { outline: 3px solid #C0562F; outline-offset: 2px; border-radius: 4px; }
 .chip { @apply inline-flex items-center gap-1 rounded-full border border-sand bg-white/70 px-3 py-1 text-sm; }
 .chip-on { @apply border-terracotta bg-terracotta text-white; }
+.btn-primary:disabled { @apply cursor-not-allowed opacity-50; }
 .btn-primary { @apply inline-flex items-center justify-center rounded-full bg-terracotta px-6 py-3 font-semibold text-white shadow-warm transition hover:bg-clay; }
 .btn-ghost { @apply inline-flex items-center justify-center rounded-full border border-deepgreen/30 bg-white/60 px-5 py-2.5 font-semibold text-deepgreen transition hover:bg-white; }
 .card { @apply rounded-3xl bg-white/80 shadow-warm ring-1 ring-sand; }

@@ -11,7 +11,7 @@ import {
   type DragEndEvent, type DragStartEvent,
 } from "@dnd-kit/core";
 import {
-  addEater, allRecipes, assignManualDish, leftoverExtraServings, manualDishWarnings, moveVariantSwap,
+  addEater, removeEater, allRecipes, assignManualDish, leftoverExtraServings, manualDishWarnings, moveVariantSwap,
   presentPersons, recipeById, recipeInSourceMode, slotVariants, toggleVariantPin,
   type FixedMeal, type Locale, type MealType, type Person, type PlanSlot,
 } from "@/lib/core";
@@ -116,6 +116,12 @@ export default function WeekGrid({ locale, state, slots, update, onSelect }: {
     update((st) => ({ ...st, accepted: false, slots: addEater(slots, state.persons, day, meal, personIds, person.id) }));
   };
 
+  const onRemoveEater = (day: number, meal: MealType, personIds: string[], personId: string) => {
+    setUndoSlots(slots);
+    setMessage("");
+    update((st) => ({ ...st, accepted: false, slots: removeEater(slots, state.persons, day, meal, personIds, personId) }));
+  };
+
   return (
     <div className="mt-4">
       <nav aria-label={t(locale, "app.week")}
@@ -175,6 +181,7 @@ export default function WeekGrid({ locale, state, slots, update, onSelect }: {
                       fixed={state.fixedMeals.find((f) => f.id === slot?.fixedMealId)}
                       persons={state.persons} dragging={dragging}
                       onSelect={onSelect} onTogglePin={onTogglePin} onAddEater={onAddEater}
+                      onRemoveEater={onRemoveEater}
                       onPin={(d, m) => setPinning({ day: d, meal: m })} />
                   );
                 })}
@@ -228,13 +235,14 @@ function DishCard({ move, disabled, className, children }: {
   );
 }
 
-function WeekCell({ locale, day, meal, today, slot, slots, fixed, persons, dragging, onSelect, onTogglePin, onAddEater, onPin }: {
+function WeekCell({ locale, day, meal, today, slot, slots, fixed, persons, dragging, onSelect, onTogglePin, onAddEater, onRemoveEater, onPin }: {
   locale: Locale; day: number; meal: MealType; today: boolean;
   slot: PlanSlot | undefined; slots: PlanSlot[];
   fixed: FixedMeal | undefined; persons: Person[]; dragging: Move | null;
   onSelect: (slot: PlanSlot) => void;
   onTogglePin: (day: number, meal: MealType, personIds: string[]) => void;
   onPin: (day: number, meal: MealType) => void;
+  onRemoveEater: (day: number, meal: MealType, personIds: string[], personId: string) => void;
   onAddEater: (day: number, meal: MealType, personIds: string[], recipeId: string, person: Person) => void;
 }) {
   const [adding, setAdding] = useState<string | null>(null);
@@ -296,11 +304,27 @@ function WeekCell({ locale, day, meal, today, slot, slots, fixed, persons, dragg
                     : variant.leftover
                       ? "bg-olive/10 ring-1 ring-olive/40"
                       : "bg-parchment/80 ring-1 ring-sand"}`}>
+                {meal === "breakfast" ? (
+                  <span className="block text-[11px] font-bold uppercase tracking-wide text-deepgreen">{eaters}</span>
+                ) : (
+                  <div className="mb-1 flex flex-wrap gap-1"
+                    onMouseDown={(e) => e.stopPropagation()} onTouchStart={(e) => e.stopPropagation()}>
+                    {variant.personIds.map((id) => {
+                      const name = firstName(persons.find((p) => p.id === id)?.name ?? "—");
+                      return (
+                        <button key={id} type="button"
+                          className="min-h-9 rounded-full bg-white/80 px-2.5 text-xs font-bold uppercase tracking-wide text-deepgreen ring-1 ring-sand"
+                          aria-label={t(locale, "week.removeEater", { name })}
+                          title={t(locale, "week.removeEater", { name })}
+                          onClick={() => onRemoveEater(day, meal, variant.personIds, id)}>
+                          {name} <span aria-hidden="true" className="text-clay">✕</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
                 <button className="block w-full text-left"
                   onClick={() => onSelect(slot)}>
-                  <span className="block text-[11px] font-bold uppercase tracking-wide text-deepgreen">
-                    {eaters}
-                  </span>
                   <span className="block font-semibold leading-snug">
                     {recipe?.names[locale] ?? "—"}
                   </span>
@@ -415,6 +439,8 @@ export function LockButton({ locale, locked, dish, onToggle }: {
   );
 }
 
+const quickDishId = () => `custom-${Math.random().toString(36).slice(2, 10)}`;
+
 function PinDishDialog({ locale, state, slots, day, meal, onCancel, onDone }: {
   locale: Locale; state: HouseholdState; slots: PlanSlot[];
   day: number; meal: MealType; onCancel: () => void;
@@ -422,7 +448,6 @@ function PinDishDialog({ locale, state, slots, day, meal, onCancel, onDone }: {
 }) {
   const present = presentPersons(state.persons, day, meal);
   const [query, setQuery] = useState("");
-  const [freeText, setFreeText] = useState("");
   const [selected, setSelected] = useState<Recipe | null>(null);
   const [eaterIds, setEaterIds] = useState<string[]>(present.map((p) => p.id));
   const mode = state.settings.recipeSource ?? "both";
@@ -434,16 +459,21 @@ function PinDishDialog({ locale, state, slots, day, meal, onCancel, onDone }: {
             n.toLowerCase().includes(query.trim().toLowerCase())))
         .slice(0, 10)
     : [];
+  // One field: a picked recipe, else the one with exactly that name, else
+  // a new quick dish with the typed name.
+  const name = query.trim();
+  const chosen = selected
+    ?? results.find((r) => r.names[locale].toLowerCase() === name.toLowerCase()) ?? null;
   const eaters = state.persons.filter((p) => eaterIds.includes(p.id));
-  const warnings = selected
-    ? manualDishWarnings(selected, eaters, slots, state.persons) : [];
+  const warnings = chosen
+    ? manualDishWarnings(chosen, eaters, slots, state.persons) : [];
   const confirm = () => {
-    if (selected) {
-      onDone(assignManualDish(slots, state.persons, day, meal, selected.id, eaterIds), null);
-    } else if (freeText.trim()) {
+    if (chosen) {
+      onDone(assignManualDish(slots, state.persons, day, meal, chosen.id, eaterIds), null);
+    } else if (name) {
       const recipe = {
-        ...emptyCustomRecipe(`custom-${Math.random().toString(36).slice(2, 10)}`),
-        name: freeText.trim(),
+        ...emptyCustomRecipe(quickDishId()),
+        name,
       };
       onDone(assignManualDish(slots, state.persons, day, meal, recipe.id, eaterIds), recipe);
     }
@@ -468,7 +498,7 @@ function PinDishDialog({ locale, state, slots, day, meal, onCancel, onDone }: {
             <button key={r.id} aria-pressed={selected?.id === r.id}
               className={`flex w-full items-center justify-between gap-2 rounded-2xl p-3 text-left ring-1 ${
                 selected?.id === r.id ? "bg-olive/15 ring-olive" : "bg-parchment/70 ring-sand"}`}
-              onClick={() => { setSelected(r); setFreeText(""); }}>
+              onClick={() => setSelected(r)}>
               <span className="font-semibold">{r.names[locale]}</span>
               <span className="text-xs font-bold text-olive">
                 {r.source === "custom" ? t(locale, "recipes.sourceCustom")
@@ -477,9 +507,9 @@ function PinDishDialog({ locale, state, slots, day, meal, onCancel, onDone }: {
             </button>
           ))}
         </div>
-        <label className="label mt-4" htmlFor="pin-free">{t(locale, "pin.freeText")}</label>
-        <input id="pin-free" className="input" value={freeText}
-          onChange={(e) => { setFreeText(e.target.value); setSelected(null); }} />
+        {name && !chosen && (
+          <p className="mt-2 text-sm font-semibold text-deepgreen">{t(locale, "pin.newDish", { name })}</p>
+        )}
         <span className="label mt-4">{t(locale, "pin.forWhom")}</span>
         <div className="flex flex-wrap gap-2">
           <button aria-pressed={eaterIds.length === present.length}
@@ -509,7 +539,7 @@ function PinDishDialog({ locale, state, slots, day, meal, onCancel, onDone }: {
         )}
         <div className="mt-5 flex flex-wrap gap-2">
           <button className="btn-primary !px-5 !py-2.5"
-            disabled={(!selected && !freeText.trim()) || !eaterIds.length}
+            disabled={(!chosen && !name) || !eaterIds.length}
             onClick={confirm}>
             {warnings.length ? t(locale, "pin.confirmAnyway") : t(locale, "pin.confirm")}
           </button>

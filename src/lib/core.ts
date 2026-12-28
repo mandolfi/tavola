@@ -2104,6 +2104,26 @@ export function manualDishWarnings(
 }
 
 /** One more person eats a dish: they leave whatever they had at that meal. */
+/** Take one person off a dish; with nobody left the meal stays empty. */
+export function removeEater(
+  slots: PlanSlot[], persons: Person[],
+  day: number, meal: MealType, variantPersonIds: string[], personId: string,
+): PlanSlot[] {
+  const key = [...variantPersonIds].sort().join("-");
+  const changed = slots.map((slot) => {
+    if (slot.day !== day || slot.meal !== meal) return slot;
+    const current = slotVariants(slot, persons);
+    if (!current.some((v) => [...v.personIds].sort().join("-") === key)) return slot;
+    const variants = current
+      .map((v) => [...v.personIds].sort().join("-") === key
+        ? { ...v, personIds: v.personIds.filter((id) => id !== personId), manual: v.leftover ? v.manual : true }
+        : v)
+      .filter((v) => v.personIds.length);
+    return { ...slot, variants, recipeId: variants[0]?.recipeId ?? null, skipped: !variants.length };
+  });
+  return repairLeftovers(changed, persons).slots;
+}
+
 export function addEater(
   slots: PlanSlot[], persons: Person[],
   day: number, meal: MealType, variantPersonIds: string[], personId: string,
