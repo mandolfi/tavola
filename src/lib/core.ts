@@ -200,6 +200,7 @@ export interface PlanSettings {
   /** CR25 weather (MET Norway): configurable location, Munich default. */
   lat?: number;
   lon?: number;
+  city?: string;
   budget: number | null;
   maxWeekdayMinutes: number;
   vegetarianDays: number;
@@ -2100,4 +2101,25 @@ export function manualDishWarnings(
     }
   }
   return [...new Set(warnings)];
+}
+
+/** One more person eats a dish: they leave whatever they had at that meal. */
+export function addEater(
+  slots: PlanSlot[], persons: Person[],
+  day: number, meal: MealType, variantPersonIds: string[], personId: string,
+): PlanSlot[] {
+  const key = [...variantPersonIds].sort().join("-");
+  const changed = slots.map((slot) => {
+    if (slot.day !== day || slot.meal !== meal) return slot;
+    const current = slotVariants(slot, persons);
+    if (!current.some((v) => [...v.personIds].sort().join("-") === key)) return slot;
+    const variants = current
+      .map((v) => [...v.personIds].sort().join("-") === key
+        // cooked dishes stay through regeneration; leftovers cannot be pinned
+        ? { ...v, personIds: [...v.personIds, personId], manual: v.leftover ? v.manual : true }
+        : { ...v, personIds: v.personIds.filter((id) => id !== personId) })
+      .filter((v) => v.personIds.length);
+    return { ...slot, variants, recipeId: variants[0].recipeId };
+  });
+  return repairLeftovers(changed, persons).slots;
 }

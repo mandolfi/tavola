@@ -32,6 +32,7 @@ import { customRecipesToRecipes } from "@/lib/custom-recipes";
 import RecipesTab from "./RecipesTab";
 import WeekGrid, { LockButton } from "./WeekGrid";
 import type { WeatherResult } from "@/lib/weather";
+import type { City } from "@/lib/geocode";
 import {
   DEPARTMENTS, buildGroceryPlan,
   type GroceryItem, type GroceryStatus, type PurchaseRecord,
@@ -45,7 +46,7 @@ const ALLERGENS: Record<Locale, Record<string, string>> = {
   de: { gluten: "Gluten", milk: "Milch", egg: "Ei", tree_nuts: "Schalenfrüchte", peanut: "Erdnuss", soy: "Soja", fish: "Fisch", shellfish: "Schalentiere", sesame: "Sesam", mustard: "Senf" },
 };
 
-type Tab = "week" | "recipes" | "home" | "family" | "picnic" | "shopping" | "account";
+type Tab = "week" | "recipes" | "home" | "family" | "shopping" | "account";
 
 const uid = () => Math.random().toString(36).slice(2, 10);
 const fmtQty = (qty: number, unit: string) =>
@@ -235,17 +236,14 @@ export default function TavolaApp({ locale, authConfigured }: { locale: Locale; 
     return <Onboarding locale={locale} state={state} update={update} authConfigured={authConfigured} />;
   }
 
-  // the weekly loop, left to right; what you set up once sits on the right
-  const steps: { id: Tab; label: DictKey }[] = [
+  // left to right, the order in which they are used
+  const tabs: { id: Tab; label: DictKey }[] = [
+    { id: "family", label: "app.family" }, { id: "recipes", label: "app.recipes" },
     { id: "home", label: "app.home" }, { id: "week", label: "app.week" },
-    { id: "picnic", label: "app.picnic" }, { id: "shopping", label: "app.shopping" },
-  ];
-  const setup: { id: Tab; label: DictKey }[] = [
-    { id: "recipes", label: "app.recipes" }, { id: "family", label: "app.family" },
-    { id: "account", label: "app.account" },
+    { id: "shopping", label: "app.shopping" }, { id: "account", label: "app.account" },
   ];
   const nextStep = (from: Tab) => {
-    const next = steps[steps.findIndex((x) => x.id === from) + 1];
+    const next = tabs[tabs.findIndex((x) => x.id === from) + 1];
     return next && (
       <button className="btn-primary mt-6 w-full" onClick={() => { setTab(next.id); window.scrollTo(0, 0); }}>
         {t(locale, "flow.next", { step: t(locale, next.label) })} →
@@ -254,7 +252,7 @@ export default function TavolaApp({ locale, authConfigured }: { locale: Locale; 
   };
 
   return (
-    <div className="mx-auto max-w-6xl px-4 pb-10">
+    <div className="mx-auto max-w-[1800px] px-4 pb-10">
       <header className={`-mx-4 bg-cream/95 px-4 pb-2 pt-3 backdrop-blur ${tab === "week" ? "" : "sticky top-0 z-40"}`}>
         <div className="flex flex-wrap items-center justify-between gap-3">
           <Link href={`/${locale}`} className="flex items-center gap-2" aria-label="Tavola">
@@ -263,27 +261,17 @@ export default function TavolaApp({ locale, authConfigured }: { locale: Locale; 
           </Link>
           <span className="text-sm font-semibold text-ink/60">{state.householdName}</span>
         </div>
-        <nav className="mt-2 flex flex-wrap items-center gap-2" aria-label="App">
-          <ol className="grid w-full grid-cols-4 gap-1 sm:flex sm:w-auto sm:gap-1.5">
-            {steps.map((x, i) => (
-              <li key={x.id}>
-                <button onClick={() => setTab(x.id)} aria-pressed={tab === x.id}
-                  className={`min-h-12 w-full whitespace-nowrap rounded-full px-1 text-sm font-bold ring-1 transition sm:px-4 sm:text-base ${
-                    tab === x.id ? "bg-deepgreen text-cream ring-deepgreen" : "bg-white/70 text-deepgreen ring-sand"}`}>
-                  <span className="mr-1 text-xs opacity-60">{i + 1}</span>{t(locale, x.label)}
-                </button>
-              </li>
-            ))}
-          </ol>
-          <div className="ml-auto flex gap-1">
-            {setup.map((x) => (
-              <button key={x.id} onClick={() => setTab(x.id)} aria-pressed={tab === x.id}
-                className={`min-h-11 whitespace-nowrap rounded-full px-3 text-sm font-semibold ${
-                  tab === x.id ? "bg-deepgreen text-cream" : "text-deepgreen underline-offset-4 hover:underline"}`}>
-                {t(locale, x.label)}
-              </button>
-            ))}
-          </div>
+        <nav className="mt-2 flex gap-1.5 overflow-x-auto pb-1" aria-label="App">
+          {tabs.map((x) => (
+            <button key={x.id} onClick={() => setTab(x.id)}
+              aria-pressed={tab === x.id}
+              className={`min-h-12 shrink-0 whitespace-nowrap rounded-full px-4 text-base font-bold ring-1 transition ${
+                tab === x.id
+                  ? "bg-deepgreen text-cream ring-deepgreen"
+                  : "bg-white/70 text-deepgreen ring-sand"}`}>
+              {t(locale, x.label)}
+            </button>
+          ))}
         </nav>
       </header>
       {!authConfigured && (
@@ -298,7 +286,7 @@ export default function TavolaApp({ locale, authConfigured }: { locale: Locale; 
               <button className="btn-ghost !px-4 !py-2 text-sm" onClick={() => regenerate({ ...state.settings, seed: state.settings.seed + 1 })}>
                 {t(locale, "week.regenerate")}
               </button>
-              <button className="btn-primary order-last w-full !py-2.5 sm:order-none sm:w-auto" onClick={() => { update((s) => ({ ...s, accepted: true })); setTab("picnic"); }}>
+              <button className="btn-primary order-last w-full !py-2.5 sm:order-none sm:w-auto" onClick={() => { update((s) => ({ ...s, accepted: true })); setTab("shopping"); }}>
                 {state.accepted ? t(locale, "week.accepted") : t(locale, "week.accept")}
               </button>
                           <span className="ml-auto flex gap-1" role="group" aria-label="view">
@@ -540,19 +528,27 @@ export default function TavolaApp({ locale, authConfigured }: { locale: Locale; 
         </section>
       )}
 
-      {tab === "recipes" && <RecipesTab locale={locale} state={state} update={update} />}
+      <div className="mx-auto max-w-6xl">
+      {tab === "recipes" && (
+        <>
+          <RecipesTab locale={locale} state={state} update={update} />
+          {nextStep("recipes")}
+        </>
+      )}
       {tab === "home" && (
         <>
           <HomeTab locale={locale} state={state} update={update} />
           {nextStep("home")}
         </>
       )}
-      {tab === "family" && <FamilyTab locale={locale} state={state} update={update} />}
-      {(tab === "picnic" || tab === "shopping") && (
+      {tab === "family" && (
         <>
-          <ShoppingTab key={tab} step={tab} locale={locale} state={state} slots={slots} update={update} goWeek={() => setTab("week")} />
-          {tab === "picnic" && state.accepted && nextStep("picnic")}
+          <FamilyTab locale={locale} state={state} update={update} />
+          {nextStep("family")}
         </>
+      )}
+      {tab === "shopping" && (
+        <ShoppingTab locale={locale} state={state} slots={slots} update={update} goWeek={() => setTab("week")} />
       )}
       {tab === "account" && (
         <AccountTab locale={locale} state={state} update={update} authConfigured={authConfigured}
@@ -562,7 +558,7 @@ export default function TavolaApp({ locale, authConfigured }: { locale: Locale; 
             router.push(`/${locale}`);
           }} />
       )}
-
+      </div>
 
       {selected && (
         <MealDetail locale={locale} slot={slots.find((s) => s.day === selected.day && s.meal === selected.meal) ?? selected}
@@ -1676,11 +1672,11 @@ function TokenEditor({ locale, label, values, onChange }: {
   );
 }
 
-function ShoppingTab({ step, locale, state, slots, update, goWeek }: {
-  step: "picnic" | "shopping"; locale: Locale; state: HouseholdState; slots: PlanSlot[];
+function ShoppingTab({ locale, state, slots, update, goWeek }: {
+  locale: Locale; state: HouseholdState; slots: PlanSlot[];
   update: (fn: (s: HouseholdState) => HouseholdState) => void; goWeek: () => void;
 }) {
-  const [mode, setMode] = useState<"assistant" | "supermarket" | "picnic">(step === "picnic" ? "picnic" : "supermarket");
+  const [mode, setMode] = useState<"assistant" | "supermarket" | "picnic">("picnic");
   const [customName, setCustomName] = useState("");
   const [copied, setCopied] = useState(false);
 
@@ -1771,8 +1767,8 @@ function ShoppingTab({ step, locale, state, slots, update, goWeek }: {
   const superTotal = grocery.summary.supermarket + grocery.summary.bought;
   return (
     <section className="mt-5">
-      <h1 className="font-display text-3xl text-deepgreen">{t(locale, step === "picnic" ? "app.picnic" : "shop.title")}</h1>
-      {step === "shopping" && <p className="mt-2 text-sm text-ink/70">{t(locale, "grocery.flow")}</p>}
+      <h1 className="font-display text-3xl text-deepgreen">{t(locale, "shop.title")}</h1>
+      <p className="mt-2 text-sm text-ink/70">{t(locale, "grocery.flow")}</p>
       <p className="mt-3 rounded-2xl bg-olive/15 px-4 py-3 font-bold text-deepgreen ring-1 ring-olive">
         {t(locale, "grocery.summary", {
           total: grocery.summary.total, home: grocery.summary.home,
@@ -1793,9 +1789,8 @@ function ShoppingTab({ step, locale, state, slots, update, goWeek }: {
           })}
         </p>
       )}
-      {step === "shopping" && (
       <div className="mt-4 flex flex-wrap gap-2" role="group" aria-label={t(locale, "shop.title")}>
-        {([["supermarket", "grocery.supermarket"], ["assistant", "grocery.assistant"]] as const).map(([m, label]) => (
+        {([["picnic", "grocery.picnic"], ["supermarket", "grocery.supermarket"], ["assistant", "grocery.assistant"]] as const).map(([m, label]) => (
           <button key={m} aria-pressed={mode === m} className={`chip ${mode === m ? "chip-on" : ""}`} onClick={() => setMode(m)}>
             {t(locale, label)}
           </button>
@@ -1808,7 +1803,6 @@ function ShoppingTab({ step, locale, state, slots, update, goWeek }: {
           else navigator.clipboard?.writeText(supermarketText());
         }}>{t(locale, "shop.share")}</button>
       </div>
-      )}
 
       {mode === "assistant" && (
         <div className="mt-4">
@@ -1968,6 +1962,43 @@ function ShoppingTab({ step, locale, state, slots, update, goWeek }: {
   );
 }
 
+
+function CityPicker({ locale, city, onPick }: {
+  locale: Locale; city: string; onPick: (city: City) => void;
+}) {
+  const [query, setQuery] = useState<string | null>(null); // null = not searching
+  const [cities, setCities] = useState<City[] | null>(null);
+  useEffect(() => {
+    if (!query || query.trim().length < 2) return;
+    const timer = setTimeout(() => {
+      fetch(`/api/geocode?lang=${locale}&q=${encodeURIComponent(query.trim())}`)
+        .then((r) => r.json())
+        .then((data: { cities?: City[] }) => setCities(data.cities ?? []))
+        .catch(() => setCities([]));
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [query, locale]);
+  return (
+    <div>
+      <input className="input" autoComplete="off" aria-label={t(locale, "account.weatherPlace")}
+        placeholder={t(locale, "account.cityHint")} value={query ?? city}
+        onFocus={(e) => e.target.select()}
+        onChange={(e) => { setQuery(e.target.value); setCities(null); }} />
+      {query !== null && cities && (
+        <div className="mt-2 space-y-1">
+          {cities.map((c) => (
+            <button key={`${c.lat},${c.lon}`} type="button"
+              className="block min-h-11 w-full rounded-2xl bg-parchment/70 px-3 text-left font-semibold ring-1 ring-sand"
+              onClick={() => { onPick(c); setQuery(null); setCities(null); }}>
+              {c.label}
+            </button>
+          ))}
+          {!cities.length && <p className="text-sm text-ink/65">{t(locale, "account.cityNone")}</p>}
+        </div>
+      )}
+    </div>
+  );
+}
 
 type PicnicStatus = { configured: boolean; connected: boolean; reason?: string };
 type PicnicLine = {
@@ -2232,14 +2263,8 @@ function AccountTab({ locale, state, update, authConfigured, onSignOut }: {
       <h2 className="label mt-6">{t(locale, "account.language")}</h2>
       <LanguageSwitcher locale={locale} path="/app" variant="chips" />
       <h2 className="label mt-6">{t(locale, "account.weatherPlace")}</h2>
-      <div className="flex gap-2">
-        <input className="input" inputMode="decimal" aria-label="Latitude"
-          defaultValue={state.settings.lat ?? 48.137}
-          onBlur={(e) => { const v = Number(e.target.value); if (Number.isFinite(v)) update((s) => ({ ...s, settings: { ...s.settings, lat: v } })); }} />
-        <input className="input" inputMode="decimal" aria-label="Longitude"
-          defaultValue={state.settings.lon ?? 11.575}
-          onBlur={(e) => { const v = Number(e.target.value); if (Number.isFinite(v)) update((s) => ({ ...s, settings: { ...s.settings, lon: v } })); }} />
-      </div>
+      <CityPicker locale={locale} city={state.settings.city ?? (state.settings.lat == null ? "München" : "")}
+        onPick={(c) => update((s) => ({ ...s, settings: { ...s.settings, city: c.label, lat: c.lat, lon: c.lon } }))} />
       <PicnicConnect locale={locale} />
       <div className="mt-8 flex flex-col gap-3">
         <button className="btn-ghost" onClick={() => {

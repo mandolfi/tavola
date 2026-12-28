@@ -1,7 +1,7 @@
 "use client";
-// CR28 + CR33 — week grid, days x meals, on every screen.
-// Scrolls sideways only (the page scrolls vertically), snaps one day at a
-// time on phones and has day tabs to jump. Cards are moved with dnd-kit:
+// CR28 + CR33 — week grid: one row per day, one column per meal.
+// The page scrolls vertically; phones show one meal column at a time,
+// snapping sideways, with tabs to jump. Cards are moved with dnd-kit:
 // drag with the mouse, press-and-hold on touch, onto the same meal of
 // another day. The lock keeps a dish when the week is regenerated.
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
@@ -11,7 +11,7 @@ import {
   type DragEndEvent, type DragStartEvent,
 } from "@dnd-kit/core";
 import {
-  allRecipes, assignManualDish, leftoverExtraServings, manualDishWarnings, moveVariantSwap,
+  addEater, allRecipes, assignManualDish, leftoverExtraServings, manualDishWarnings, moveVariantSwap,
   presentPersons, recipeById, recipeInSourceMode, slotVariants, toggleVariantPin,
   type FixedMeal, type Locale, type MealType, type Person, type PlanSlot,
 } from "@/lib/core";
@@ -39,12 +39,11 @@ export default function WeekGrid({ locale, state, slots, update, onSelect }: {
 }) {
   const today = todayIndex();
   const [dragging, setDragging] = useState<Move | null>(null);
-  const [activeDay, setActiveDay] = useState(today);
+  const [activeMeal, setActiveMeal] = useState(2); // dinner
   const [undoSlots, setUndoSlots] = useState<PlanSlot[] | null>(null);
   const [message, setMessage] = useState("");
   const [pinning, setPinning] = useState<{ day: number; meal: MealType } | null>(null);
   const scroller = useRef<HTMLDivElement>(null);
-  const heads = useRef<(HTMLElement | null)[]>([]);
 
   const sensors = useSensors(
     useSensor(MouseSensor, { activationConstraint: { distance: 6 } }),
@@ -52,25 +51,27 @@ export default function WeekGrid({ locale, state, slots, update, onSelect }: {
     useSensor(TouchSensor, { activationConstraint: { delay: 250, tolerance: 8 } }),
   );
 
-  const offsetOf = (day: number) =>
-    (heads.current[day]?.offsetLeft ?? 0) - (heads.current[0]?.offsetLeft ?? 0);
-  const showDay = useCallback((day: number, behavior: ScrollBehavior = "smooth") => {
-    scroller.current?.scrollTo({ left: offsetOf(day), behavior });
-    setActiveDay(day);
-  }, []);
-  // open on today
+  const offsetOf = (i: number) => {
+    const cell = (n: number) => scroller.current?.querySelector<HTMLElement>(`[data-testid="grid-cell-${WEEK_MEALS[n]}-0"]`);
+    return (cell(i)?.offsetLeft ?? 0) - (cell(0)?.offsetLeft ?? 0);
+  };
+  const showMeal = (i: number) => {
+    scroller.current?.scrollTo({ left: offsetOf(i), behavior: "smooth" });
+    setActiveMeal(i);
+  };
+  // open on dinner
   useEffect(() => {
-    scroller.current?.scrollTo({ left: offsetOf(today), behavior: "instant" });
-  }, [today]);
+    scroller.current?.scrollTo({ left: offsetOf(2), behavior: "instant" });
+  }, []);
   const syncActive = () => {
     const el = scroller.current;
     if (!el) return;
     const atEnd = el.scrollLeft >= el.scrollWidth - el.clientWidth - 2;
     let best = 0;
-    for (const day of DAYS) {
-      if (Math.abs(offsetOf(day) - el.scrollLeft) < Math.abs(offsetOf(best) - el.scrollLeft)) best = day;
+    for (const i of [1, 2]) {
+      if (Math.abs(offsetOf(i) - el.scrollLeft) < Math.abs(offsetOf(best) - el.scrollLeft)) best = i;
     }
-    setActiveDay(atEnd ? 6 : best);
+    setActiveMeal(atEnd ? 2 : best);
   };
 
   const onDragStart = (e: DragStartEvent) => {
@@ -105,18 +106,26 @@ export default function WeekGrid({ locale, state, slots, update, onSelect }: {
     update((st) => ({ ...st, accepted: false, slots: toggleVariantPin(slots, day, meal, personIds) }));
   };
 
+  const onAddEater = (day: number, meal: MealType, personIds: string[], recipeId: string, person: Person) => {
+    const recipe = recipeById(recipeId);
+    const warnings = recipe ? manualDishWarnings(recipe, [person], slots, state.persons) : [];
+    if (warnings.length && !window.confirm(t(locale, "pin.warning", {
+      rules: warnings.map((w) => t(locale, `pin.warn.${w}` as DictKey)).join(", "),
+    }))) return;
+    setUndoSlots(slots);
+    update((st) => ({ ...st, accepted: false, slots: addEater(slots, state.persons, day, meal, personIds, person.id) }));
+  };
+
   return (
     <div className="mt-4">
       <nav aria-label={t(locale, "app.week")}
-        className="sticky top-0 z-30 -mx-4 flex gap-1.5 overflow-x-auto bg-cream px-4 py-2 lg:hidden">
-        {DAYS.map((day) => (
-          <button key={day} type="button" aria-current={activeDay === day ? "true" : undefined}
-            onClick={() => showDay(day)}
-            className={`min-h-11 flex-1 shrink-0 rounded-full px-2 text-sm font-bold ring-1 ${
-              activeDay === day ? "bg-deepgreen text-cream ring-deepgreen"
-                : day === today ? "bg-white text-terracotta ring-terracotta"
-                  : "bg-white/70 text-deepgreen ring-sand"}`}>
-            {t(locale, `dayShort.${day}` as DictKey)}
+        className="sticky top-0 z-30 -mx-4 flex gap-1.5 bg-cream px-4 py-2 lg:hidden">
+        {WEEK_MEALS.map((meal, i) => (
+          <button key={meal} type="button" aria-current={activeMeal === i ? "true" : undefined}
+            onClick={() => showMeal(i)}
+            className={`min-h-11 flex-1 rounded-full px-2 text-sm font-bold ring-1 ${
+              activeMeal === i ? "bg-deepgreen text-cream ring-deepgreen" : "bg-white/70 text-deepgreen ring-sand"}`}>
+            {MEAL_ICON[meal]} {t(locale, `meal.${meal}` as DictKey)}
           </button>
         ))}
       </nav>
@@ -140,29 +149,32 @@ export default function WeekGrid({ locale, state, slots, update, onSelect }: {
         <div ref={scroller} onScroll={syncActive} data-testid="week-grid-scroll"
           className={`-mx-4 mt-2 overflow-x-auto overscroll-x-contain scroll-px-4 px-4 pb-2 lg:mx-0 lg:px-0 ${
             dragging ? "snap-none" : "snap-x snap-mandatory lg:snap-none"}`}>
-          <div className="grid grid-cols-[repeat(7,85vw)] gap-3 sm:grid-cols-[repeat(7,320px)] lg:min-w-[1060px] lg:grid-cols-7 lg:gap-2">
-            {DAYS.map((day) => (
-              <h2 key={day} ref={(el) => { heads.current[day] = el; }}
-                className="snap-start font-display text-lg text-deepgreen">
-                {t(locale, `day.${day}` as DictKey)}
-                {day === today && (
-                  <span className="ml-1.5 text-xs font-bold uppercase text-terracotta">{t(locale, "week.today")}</span>
-                )}
-                <span className="block font-body text-xs font-semibold text-ink/55">
-                  {t(locale, "week.dayPrep", { n: dayPreparations(slots, day) })}
-                </span>
+          <div className="grid grid-cols-[repeat(3,85vw)] gap-2 sm:grid-cols-[repeat(3,320px)] lg:grid-cols-[8rem_minmax(0,2fr)_minmax(0,3fr)_minmax(0,3fr)]">
+            <span className="hidden lg:block" />
+            {WEEK_MEALS.map((meal, i) => (
+              <h2 key={meal} className="hidden font-display text-lg text-deepgreen lg:block">
+                {MEAL_ICON[meal]} {t(locale, `meal.${meal}` as DictKey)}
               </h2>
             ))}
-            {WEEK_MEALS.map((meal) => (
-              <Fragment key={meal}>
-                {DAYS.map((day) => {
+            {DAYS.map((day) => (
+              <Fragment key={day}>
+                <h3 className="hidden pt-2 font-display text-lg text-deepgreen lg:block">
+                  {t(locale, `day.${day}` as DictKey)}
+                  {day === today && (
+                    <span className="block text-xs font-bold uppercase text-terracotta">{t(locale, "week.today")}</span>
+                  )}
+                  <span className="block font-body text-xs font-semibold text-ink/55">
+                    {t(locale, "week.dayPrep", { n: dayPreparations(slots, day) })}
+                  </span>
+                </h3>
+                {WEEK_MEALS.map((meal) => {
                   const slot = slots.find((x) => x.day === day && x.meal === meal);
                   return (
-                    <WeekCell key={day} locale={locale} day={day} meal={meal}
-                      slot={slot} slots={slots}
+                    <WeekCell key={meal} locale={locale} day={day} meal={meal}
+                      today={day === today} slot={slot} slots={slots}
                       fixed={state.fixedMeals.find((f) => f.id === slot?.fixedMealId)}
                       persons={state.persons} dragging={dragging}
-                      onSelect={onSelect} onTogglePin={onTogglePin}
+                      onSelect={onSelect} onTogglePin={onTogglePin} onAddEater={onAddEater}
                       onPin={(d, m) => setPinning({ day: d, meal: m })} />
                   );
                 })}
@@ -216,14 +228,16 @@ function DishCard({ move, disabled, className, children }: {
   );
 }
 
-function WeekCell({ locale, day, meal, slot, slots, fixed, persons, dragging, onSelect, onTogglePin, onPin }: {
-  locale: Locale; day: number; meal: MealType;
+function WeekCell({ locale, day, meal, today, slot, slots, fixed, persons, dragging, onSelect, onTogglePin, onAddEater, onPin }: {
+  locale: Locale; day: number; meal: MealType; today: boolean;
   slot: PlanSlot | undefined; slots: PlanSlot[];
   fixed: FixedMeal | undefined; persons: Person[]; dragging: Move | null;
   onSelect: (slot: PlanSlot) => void;
   onTogglePin: (day: number, meal: MealType, personIds: string[]) => void;
   onPin: (day: number, meal: MealType) => void;
+  onAddEater: (day: number, meal: MealType, personIds: string[], recipeId: string, person: Person) => void;
 }) {
+  const [adding, setAdding] = useState<string | null>(null);
   const { setNodeRef, isOver } = useDroppable({ id: `${day}-${meal}`, data: { day, meal } });
   const variants = slot ? slotVariants(slot, persons) : [];
   const present = presentPersons(persons, day, meal);
@@ -231,17 +245,12 @@ function WeekCell({ locale, day, meal, slot, slots, fixed, persons, dragging, on
   return (
     <div ref={setNodeRef}
       data-testid={`grid-cell-${meal}-${day}`}
-      className={`rounded-2xl p-2 ${
+      className={`snap-start rounded-2xl p-2 ${
         target && isOver ? "bg-olive/25 ring-4 ring-terracotta"
           : target ? "bg-olive/10 ring-2 ring-olive"
             : "bg-white/70 ring-1 ring-sand"}`}>
-      <div className="mb-1.5 flex items-baseline justify-between gap-2 px-0.5">
-        <span className="text-[11px] font-bold uppercase tracking-wide text-olive">
-          {MEAL_ICON[meal]} {t(locale, `meal.${meal}` as DictKey)}
-        </span>
-        <span className="text-[11px] font-bold uppercase tracking-wide text-ink/45">
-          {t(locale, `dayShort.${day}` as DictKey)}
-        </span>
+      <div className={`mb-1.5 px-0.5 text-sm font-bold lg:hidden ${today ? "text-terracotta" : "text-deepgreen"}`}>
+        {t(locale, `day.${day}` as DictKey)}{today && ` · ${t(locale, "week.today")}`}
       </div>
       {slot?.fixedBreakfast ? (
         <div className="space-y-1">
@@ -268,7 +277,7 @@ function WeekCell({ locale, day, meal, slot, slots, fixed, persons, dragging, on
       ) : !slot || slot.skipped || !variants.length ? (
         <div className="px-2.5 py-2.5 text-sm text-ink/50">{t(locale, "meal.out")}</div>
       ) : (
-        <div className="space-y-1.5">
+        <div className="grid gap-1.5 lg:grid-cols-[repeat(auto-fit,minmax(150px,1fr))]">
           {variants.map((variant) => {
             const recipe = recipeById(variant.recipeId);
             const eaters = variant.personIds
@@ -333,6 +342,27 @@ function WeekCell({ locale, day, meal, slot, slots, fixed, persons, dragging, on
                     )}
                   </span>
                 </button>
+                {meal !== "breakfast" && (() => {
+                  const others = present.filter((p) => !variant.personIds.includes(p.id));
+                  const key = variant.personIds.join("-");
+                  if (!others.length) return null;
+                  return (
+                    <div className="mt-1 flex flex-wrap justify-center gap-1"
+                      onMouseDown={(e) => e.stopPropagation()} onTouchStart={(e) => e.stopPropagation()}>
+                      {adding === key ? others.map((p) => (
+                        <button key={p.id} type="button" className="chip min-h-11 px-3 text-sm"
+                          onClick={() => { setAdding(null); onAddEater(day, meal, variant.personIds, variant.recipeId, p); }}>
+                          + {firstName(p.name)}
+                        </button>
+                      )) : (
+                        <button type="button" className="min-h-9 px-2 text-xs font-bold text-olive underline-offset-4 hover:underline"
+                          onClick={() => setAdding(key)}>
+                          + {t(locale, "week.addEater")}
+                        </button>
+                      )}
+                    </div>
+                  );
+                })()}
                 {meal !== "breakfast" && !variant.leftover && (
                   <div className="flex justify-center">
                     <LockButton locale={locale} locked={Boolean(variant.manual)}
