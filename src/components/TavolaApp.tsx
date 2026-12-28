@@ -34,6 +34,7 @@ import WeekGrid, { LockButton } from "./WeekGrid";
 import type { WeatherResult } from "@/lib/weather";
 import type { City } from "@/lib/geocode";
 import OnlineShop, { type OnlineLine } from "./OnlineShop";
+import { newWeek } from "@/lib/new-week";
 import {
   DEPARTMENTS, buildGroceryPlan,
   type GroceryItem, type GroceryStatus, type PurchaseRecord,
@@ -173,8 +174,12 @@ export default function TavolaApp({ locale, authConfigured }: { locale: Locale; 
     });
   }, [authConfigured]);
 
+  // The planner is slow: run it only on the tabs that show the plan, so that
+  // editing who eats at home stays instant.
+  const needsPlan = tab === "week" || tab === "shopping";
   const slots = useMemo(() => {
     if (!state) return [];
+    if (!needsPlan) return state.slots;
     // CR11 migration: old single-dish plans in multi-profile households
     // regenerate unlocked slots into per-group variants (locked kept).
     if (state.slots.length && !planNeedsVariantMigration(state.slots, state.persons)) {
@@ -186,7 +191,14 @@ export default function TavolaApp({ locale, authConfigured }: { locale: Locale; 
     });
     // externalTick: recompute when TheMealDB recipes arrive
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [state, externalTick]);
+  }, [state, externalTick, needsPlan]);
+
+  // Keep a freshly computed plan, or every later render computes it again.
+  useEffect(() => {
+    if (needsPlan && state?.onboarded && !state.slots.length && slots.length) {
+      update((s) => ({ ...s, slots }));
+    }
+  }, [needsPlan, state?.onboarded, state?.slots.length, slots, update]);
 
   useEffect(() => {
     if (state && state.onboarded
@@ -286,6 +298,11 @@ export default function TavolaApp({ locale, authConfigured }: { locale: Locale; 
             <div className="flex flex-wrap items-center gap-3">
               <button className="btn-ghost !px-4 !py-2 text-sm" onClick={() => regenerate({ ...state.settings, seed: state.settings.seed + 1 })}>
                 {t(locale, "week.regenerate")}
+              </button>
+              <button className="btn-ghost !px-4 !py-2 text-sm" onClick={() => {
+                if (window.confirm(t(locale, "week.newConfirm"))) update((s) => newWeek(s, weather?.tempsByWeekday));
+              }}>
+                ↺ {t(locale, "week.new")}
               </button>
               <button className="btn-primary order-last w-full !py-2.5 sm:order-none sm:w-auto" onClick={() => { update((s) => ({ ...s, accepted: true })); setTab("shopping"); }}>
                 {state.accepted ? t(locale, "week.accepted") : t(locale, "week.accept")}
