@@ -6,7 +6,7 @@ import { consume } from "../src/lib/pantry";
 import { shopRows } from "../src/lib/shopping";
 import { demoState } from "../src/lib/state";
 import { closeWeek, planNextWeek } from "../src/lib/weeks";
-import { generatePlan, slotVariants, type InventoryItem } from "../src/lib/core";
+import { addEater, generatePlan, slotVariants, type InventoryItem } from "../src/lib/core";
 
 const item = (ingredientId: string, location: InventoryItem["location"], low?: boolean): InventoryItem =>
   ({ id: ingredientId, ingredientId, name: ingredientId, qty: 100, unit: "g", location, expiresOn: "2099-01-01", low });
@@ -46,6 +46,19 @@ describe("the online order", () => {
   it("closing the week forgets the order", () => {
     expect(closeWeek(ordered).order).toBeNull();
     expect(todayStep(closeWeek(ordered))).toBe("plan");
+  });
+});
+
+describe("moving someone to another dish", () => {
+  it("takes them off the first one", () => {
+    const base = demoState();
+    const slots = generatePlan({ persons: base.persons, inventory: base.inventory, settings: base.settings });
+    const slot = slots.find((s) => slotVariants(s, base.persons).length > 1)!;
+    const [first, second] = slotVariants(slot, base.persons);
+    const id = first.personIds[0];
+    const after = slotVariants(addEater(slots, base.persons, slot.day, slot.meal, second.personIds, id)
+      .find((s) => s.day === slot.day && s.meal === slot.meal)!, base.persons);
+    expect(after.filter((v) => v.personIds.includes(id)).map((v) => v.recipeId)).toEqual([second.recipeId]);
   });
 });
 

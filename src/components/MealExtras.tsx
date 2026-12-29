@@ -2,11 +2,12 @@
 // What used to sit on every card: who eats, lock, choose a dish, keep a new idea.
 import { useState } from "react";
 import {
-  addEater, recipeById, removeEater, slotVariants, toggleVariantPin, type Locale, type MealType, type PlanSlot,
+  addEater, manualDishWarnings, recipeById, removeEater, slotVariants, toggleVariantPin,
+  type Locale, type MealType, type Person, type PlanSlot,
 } from "@/lib/core";
 import { emptyCustomRecipe } from "@/lib/custom-recipes";
 import { ingredientById } from "@/lib/recipes";
-import { t } from "@/lib/i18n";
+import { t, type DictKey } from "@/lib/i18n";
 import { uid } from "@/lib/format";
 import { addPersonToMeal, presenceKey, type WeekView } from "@/lib/weeks";
 import { PinDishDialog } from "./WeekGrid";
@@ -21,7 +22,24 @@ export default function MealExtras({ locale, slot, view, updateWeek }: {
   const { day, meal } = slot;
   const noDish = Boolean(slot.fixedMealId || slot.fixedBreakfast);
   const variants = slot.skipped || noDish ? [] : slotVariants(slot, view.persons);
-  const eating = new Set(variants.flatMap((v) => v.personIds));
+  const eating = variants.flatMap((v) => v.personIds);
+  /** false when the person says no to a diet warning */
+  const allowed = (recipeId: string, people: Person[]) => {
+    const recipe = recipeById(recipeId);
+    const warnings = recipe ? manualDishWarnings(recipe, people, view.slots, view.persons) : [];
+    return !warnings.length || window.confirm(t(locale, "pin.warning", {
+      rules: warnings.map((w) => t(locale, `pin.warn.${w}` as DictKey)).join(", "),
+    }));
+  };
+  const everyone = (ids: string[], others: string[]) => updateWeek((v) => {
+    let slots = v.slots;
+    const together = [...ids];
+    for (const id of others) {
+      slots = addEater(slots, v.persons, day, meal as MealType, together, id);
+      together.push(id);
+    }
+    return { ...v, accepted: false, slots };
+  });
   const here = (id: string, value: boolean, v: WeekView) => ({ ...v.weekPresence, [presenceKey(day, meal as MealType, id)]: value });
   const chip = "chip min-h-11";
 
@@ -44,11 +62,9 @@ export default function MealExtras({ locale, slot, view, updateWeek }: {
             <div className="flex flex-wrap gap-1.5">
               {view.persons.map((p) => {
                 const on = variant ? variant.personIds.includes(p.id) : noDish && view.weekPresence[presenceKey(day, meal as MealType, p.id)] !== false;
-                // someone already eating the other dish is moved there first
-                if (!on && eating.has(p.id)) return null;
                 return (
                   <button key={p.id} type="button" aria-pressed={on} className={`${chip} ${on ? "chip-on" : ""}`}
-                    onClick={() => updateWeek((v) => {
+                    onClick={() => (!on && variant && !allowed(variant.recipeId, [p])) || updateWeek((v) => {
                       if (noDish) return { ...v, accepted: false, weekPresence: here(p.id, !on, v) };
                       if (!variant) return { ...addPersonToMeal(v, day, meal as MealType, p.id), accepted: false };
                       return { ...v, accepted: false, weekPresence: here(p.id, !on, v), slots: on
@@ -58,11 +74,17 @@ export default function MealExtras({ locale, slot, view, updateWeek }: {
                 );
               })}
             </div>
+            {variant && variants.length > 1 && (
+              <button type="button" className={`${chip} mt-2`} onClick={() => {
+                const others = eating.filter((id) => !variant.personIds.includes(id));
+                if (allowed(variant.recipeId, view.persons.filter((p) => others.includes(p.id)))) everyone(variant.personIds, others);
+              }}>{t(locale, "card.everyone")}</button>
+            )}
             {variant && !variant.leftover && (
               <div className="mt-2 flex flex-wrap gap-1.5">
                 <button type="button" aria-pressed={Boolean(variant.manual)} className={`${chip} ${variant.manual ? "chip-on" : ""}`}
                   onClick={() => updateWeek((v) => ({ ...v, slots: toggleVariantPin(v.slots, day, meal as MealType, variant.personIds) }))}>
-                  🔒 {t(locale, "meal.lock")}
+                  {variant.manual ? "🔒" : "🔓"} {t(locale, "meal.lock")}
                 </button>
                 {recipe && recipe.source !== "custom" && (
                   <button type="button" disabled={saved} className={chip} onClick={() => saveIdea(recipe.id)}>

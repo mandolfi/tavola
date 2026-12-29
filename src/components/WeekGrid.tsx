@@ -11,16 +11,16 @@ import {
   type DragEndEvent, type DragStartEvent,
 } from "@dnd-kit/core";
 import {
-  alternativesFor, allRecipes, assignManualDish, leftoverExtraServings, manualDishWarnings, moveVariantSwap,
-  presentPersons, recipeById, recipeInSourceMode, repairLeftovers, slotVariants,
-  type FixedMeal, type Locale, type MealType, type Person, type PlanSlot,
+  addEater, alternativesFor, allRecipes, assignManualDish, leftoverExtraServings, manualDishWarnings, moveVariantSwap,
+  presentPersons, recipeById, recipeInSourceMode, removeEater, repairLeftovers, slotVariants, toggleVariantPin,
+  type FixedMeal, type Locale, type MealType, type MealVariant, type Person, type PlanSlot,
 } from "@/lib/core";
 import {
   WEEK_MEALS, todayIndex,
 } from "@/lib/week-nav";
 import { emptyCustomRecipe } from "@/lib/custom-recipes";
 import type { Recipe } from "@/lib/recipes";
-import { presenceKey, type Presence, type WeekView } from "@/lib/weeks";
+import { addPersonToMeal, presenceKey, type Presence, type WeekView } from "@/lib/weeks";
 import type { HouseholdState } from "@/lib/state";
 import { WEEK_ROWS } from "@/lib/week-order";
 import { t, type DictKey } from "@/lib/i18n";
@@ -106,6 +106,31 @@ export default function WeekGrid({ locale, state, slots, update, onSelect }: {
     setMessage(t(locale, "week.moved"));
   };
 
+  // a name on a card: eats this dish (leaving the other one) or does not
+  const onEat = (day: number, meal: MealType, variant: MealVariant | null, person: Person, eats: boolean) => {
+    const recipe = recipeById(variant?.recipeId);
+    const warnings = eats && recipe ? manualDishWarnings(recipe, [person], slots, state.persons) : [];
+    if (warnings.length && !window.confirm(t(locale, "pin.warning", {
+      rules: warnings.map((w) => t(locale, `pin.warn.${w}` as DictKey)).join(", "),
+    }))) return;
+    remember();
+    setMessage("");
+    update((st) => {
+      const slot = st.slots.find((x) => x.day === day && x.meal === meal);
+      const noDish = Boolean(slot?.fixedMealId || slot?.fixedBreakfast);
+      const weekPresence = { ...st.weekPresence, [presenceKey(day, meal, person.id)]: eats };
+      if (noDish) return { ...st, accepted: false, weekPresence };
+      if (!variant) return { ...addPersonToMeal(st, day, meal, person.id), accepted: false };
+      return { ...st, accepted: false, weekPresence, slots: eats
+        ? addEater(st.slots, st.persons, day, meal, variant.personIds, person.id)
+        : removeEater(st.slots, st.persons, day, meal, variant.personIds, person.id) };
+    });
+  };
+  const onDecide = (day: number, meal: MealType, personIds: string[]) => {
+    remember();
+    update((st) => ({ ...st, slots: toggleVariantPin(st.slots, day, meal, personIds) }));
+  };
+
   // ↻: the next dish the planner would offer for the same people
   const onSwap = (slot: PlanSlot, personIds: string[]) => {
     const variants = slotVariants(slot, state.persons);
@@ -175,7 +200,7 @@ export default function WeekGrid({ locale, state, slots, update, onSelect }: {
                       today={day === today} slot={slot} slots={slots}
                       fixed={state.fixedMeals.find((f) => f.id === slot?.fixedMealId)}
                       persons={state.persons} dragging={dragging} hasBook={state.customRecipes.length >= 6}
-                      onSelect={onSelect} onSwap={onSwap} />
+                      onSelect={onSelect} onSwap={onSwap} onEat={onEat} onDecide={onDecide} />
                   );
                 })}
               </Fragment>
@@ -213,19 +238,39 @@ function DishCard({ move, disabled, className, children }: {
   );
 }
 
-const initials = (persons: Person[], ids: string[]) =>
-  ids.map((id) => firstName(persons.find((p) => p.id === id)?.name ?? "—").slice(0, 1).toUpperCase()).join(" ");
+/** One button per family member: lit = eats this. */
+function People({ persons, eating, onToggle }: {
+  persons: Person[]; eating: (id: string) => boolean; onToggle: (person: Person, eats: boolean) => void;
+}) {
+  return (
+    <div className="flex flex-wrap gap-1" onMouseDown={(e) => e.stopPropagation()} onTouchStart={(e) => e.stopPropagation()}>
+      {persons.map((p) => {
+        const on = eating(p.id);
+        return (
+          <button key={p.id} type="button" aria-pressed={on} onClick={() => onToggle(p, !on)}
+            className={`min-h-9 rounded-full px-2.5 text-xs font-bold ring-1 ${
+              on ? "bg-deepgreen text-cream ring-deepgreen" : "bg-white/70 text-ink/45 ring-sand"}`}>
+            {firstName(p.name)}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
 
 /** One meal of one day: cards of fixed size; everything else is in the sheet they open. */
-function WeekCell({ locale, day, meal, today, slot, slots, fixed, persons, dragging, hasBook, onSelect, onSwap }: {
+function WeekCell({ locale, day, meal, today, slot, slots, fixed, persons, dragging, hasBook, onSelect, onSwap, onEat, onDecide }: {
   locale: Locale; day: number; meal: MealType; today: boolean;
   slot: PlanSlot | undefined; slots: PlanSlot[];
   fixed: FixedMeal | undefined; persons: Person[]; dragging: Move | null; hasBook: boolean;
   onSelect: (slot: PlanSlot) => void; onSwap: (slot: PlanSlot, personIds: string[]) => void;
+  onEat: (day: number, meal: MealType, variant: MealVariant | null, person: Person, eats: boolean) => void;
+  onDecide: (day: number, meal: MealType, personIds: string[]) => void;
 }) {
   const { setNodeRef, isOver } = useDroppable({ id: `${day}-${meal}`, data: { day, meal } });
   const variants = slot && !slot.skipped ? slotVariants(slot, persons) : [];
   const target = dragging && dragging.meal === meal && dragging.day !== day;
+  const here = presentPersons(persons, day, meal);
   const open = () => onSelect(slot ?? { day, meal, recipeId: null, skipped: true } as PlanSlot);
   return (
     <div ref={setNodeRef} data-testid={`grid-cell-${meal}-${day}`}
@@ -236,27 +281,28 @@ function WeekCell({ locale, day, meal, today, slot, slots, fixed, persons, dragg
         {t(locale, `day.${day}` as DictKey)}{today && ` · ${t(locale, "week.today")}`}
       </div>
       {fixed || !variants.length ? (
-        <button type="button" onClick={open} className="h-24 w-full rounded-xl bg-parchment/60 px-2.5 text-left font-semibold">
-          {fixed ? t(locale, `fixed.${fixed.preset}` as DictKey) : <span className="text-ink/45">{t(locale, "meal.out")}</span>}
-        </button>
+        <div className="min-h-24 rounded-xl bg-parchment/60 px-2.5 py-1.5">
+          <button type="button" onClick={open} className="block min-h-11 w-full text-left font-semibold">
+            {fixed ? t(locale, `fixed.${fixed.preset}` as DictKey) : <span className="text-ink/45">{t(locale, "meal.out")}</span>}
+          </button>
+          <People persons={persons} eating={(id) => Boolean(fixed) && here.some((p) => p.id === id)}
+            onToggle={(p, eats) => onEat(day, meal, null, p, eats)} />
+        </div>
       ) : (
-        <div className={`grid gap-1.5 ${variants.length > 1 ? "grid-cols-2" : ""}`}>
+        <div className={`grid gap-1.5 ${variants.length > 1 ? "sm:grid-cols-2" : ""}`}>
           {variants.map((variant) => {
             const recipe = recipeById(variant.recipeId);
             const name = recipe?.names[locale] ?? "—";
-            const extra = variant.leftover ? 0 : leftoverExtraServings(slots, persons, day, meal, variant.recipeId);
+            const extra = variant.leftover ? 0 : Math.ceil(leftoverExtraServings(slots, persons, day, meal, variant.recipeId));
             return (
               <DishCard key={variant.personIds.join("-")} disabled={Boolean(variant.leftover)}
                 move={{ day, meal, personIds: variant.personIds, dish: name }}
-                className={`relative h-24 select-none overflow-hidden rounded-xl ${
+                className={`relative flex min-h-32 select-none flex-col rounded-xl ${
                   variant.manual ? "bg-parchment ring-2 ring-terracotta"
                     : variant.leftover ? "bg-olive/10 ring-1 ring-olive/40" : "bg-parchment/80 ring-1 ring-sand"}`}>
-                <button type="button" className="flex h-full w-full flex-col justify-between px-2.5 py-1.5 text-left" onClick={open}>
+                <button type="button" className="flex w-full flex-1 flex-col gap-1 px-2.5 py-1.5 text-left" onClick={open}>
                   <span className="line-clamp-2 pr-7 font-semibold leading-snug">{name}</span>
                   <span className="flex items-center gap-2 overflow-hidden whitespace-nowrap text-[11px] font-bold text-olive">
-                    {variant.personIds.length < persons.length && (
-                      <span className="text-deepgreen">{initials(persons, variant.personIds)}</span>
-                    )}
                     {variant.leftover ? <span>♻️ {t(locale, "meal.leftover")}</span>
                       : extra > 0 && <span title={t(locale, "meal.cookExtra", { n: extra })}>♻️ +{extra}</span>}
                     {hasBook && recipe && recipe.source !== "custom" && !variant.leftover && (
@@ -264,6 +310,18 @@ function WeekCell({ locale, day, meal, today, slot, slots, fixed, persons, dragg
                     )}
                   </span>
                 </button>
+                <div className="flex items-end justify-between gap-1 px-1.5 pb-1.5">
+                  <People persons={persons} eating={(id) => variant.personIds.includes(id)}
+                    onToggle={(p, eats) => onEat(day, meal, variant, p, eats)} />
+                  {!variant.leftover && (
+                    <button type="button" aria-pressed={Boolean(variant.manual)}
+                      aria-label={`${t(locale, "meal.lock")}: ${name}`} title={t(locale, "meal.lock")}
+                      className={`grid h-9 w-9 shrink-0 place-items-center rounded-full ring-1 ${
+                        variant.manual ? "bg-terracotta ring-terracotta" : "bg-white/70 opacity-60 ring-sand"}`}
+                      onMouseDown={(e) => e.stopPropagation()} onTouchStart={(e) => e.stopPropagation()}
+                      onClick={() => onDecide(day, meal, variant.personIds)}>{variant.manual ? "🔒" : "🔓"}</button>
+                  )}
+                </div>
                 {!variant.leftover && !variant.manual && (
                   <button type="button" className="absolute right-0 top-0 grid h-10 w-10 place-items-center text-lg text-deepgreen"
                     aria-label={`${t(locale, "card.change")}: ${name}`} title={t(locale, "card.change")}

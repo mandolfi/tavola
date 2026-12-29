@@ -66,12 +66,11 @@ describe("CR39 lock toggle", () => {
       (v) => v.recipeId === variant.recipeId && v.manual)).toBe(true);
   });
 
-  it("no Move or lock button on cards; the lock is in the meal sheet", () => {
+  it("no Move button; people and the decided lock sit on the card", () => {
     const grid = readFileSync("src/components/WeekGrid.tsx", "utf8");
-    const sheet = readFileSync("src/components/MealExtras.tsx", "utf8");
     expect(grid).not.toContain("week.moveTo");
-    expect(grid).not.toContain("toggleVariantPin");
-    expect(sheet).toContain("toggleVariantPin");
+    expect(grid).toContain("toggleVariantPin");
+    expect(grid).toContain("<People");
     const i18n = readFileSync("src/lib/i18n.ts", "utf8");
     expect(i18n.match(/"meal\.lock"/g)).toHaveLength(3);
   });
