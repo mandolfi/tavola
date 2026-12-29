@@ -1,7 +1,8 @@
 // What is at home: eating takes from it, shopping adds to it, the weekly check
 // corrects it.
 import { STAPLE_IDS, lotsCovering, stockLots, type InventoryItem, type MealType, type Person, type FixedMeal, type PlanSlot } from "./core";
-import { catalogById, expiryDateFor, type ExpiryBucket } from "./catalog";
+import { catalogById } from "./catalog";
+import { estimateExpiry, isRough } from "./shelf";
 import { collectDishNeeds } from "./grocery";
 import { ingredientById } from "./recipes";
 
@@ -23,7 +24,7 @@ export function mealNeeds(
 
 /** Take the needs out of the pantry; what is missing is simply not taken. */
 export function consume(inventory: InventoryItem[], needs: Need[]): { inventory: InventoryItem[]; taken: Taken[] } {
-  const lots = stockLots(inventory).lots.map((l) => ({ ...l }));
+  const lots = stockLots(inventory.filter((i) => !isRough(i))).lots.map((l) => ({ ...l }));
   for (const need of needs) {
     if (STAPLE_IDS.has(need.ingredientId)) continue;
     let left = need.qty;
@@ -57,16 +58,7 @@ export function putBack(inventory: InventoryItem[], taken: Taken[]): InventoryIt
   return out;
 }
 
-function bucketFor(ingredientId: string): { location: InventoryItem["location"]; bucket: ExpiryBucket } {
-  const entry = catalogById.get(ingredientId);
-  const location = entry?.location ?? "pantry";
-  const fresh = entry && ["vegetables", "meat", "fish", "bread"].includes(entry.category);
-  return {
-    location,
-    bucket: location === "freezer" ? "afterNextWeek" : location === "pantry" ? (fresh ? "thisWeek" : "longLife")
-      : fresh ? "thisWeek" : "nextWeek",
-  };
-}
+const locationFor = (id: string): InventoryItem["location"] => catalogById.get(id)?.location ?? "pantry";
 
 export interface Arrival { ingredientId: string | null; name: string; qty: number; unit: "g" | "ml" | "pc" | null }
 
@@ -76,15 +68,20 @@ export function addToPantry(inventory: InventoryItem[], arrivals: Arrival[], tod
     if (!(a.qty > 0)) return;
     const id = a.ingredientId ?? "";
     const unit = a.unit ?? ingredientById.get(id)?.unit ?? "pc";
-    const { location, bucket } = bucketFor(id);
-    const expiresOn = expiryDateFor(bucket, today);
+    const location = locationFor(id);
+    const { expiresOn, expiryBucket } = estimateExpiry(id, location, today);
+    // cupboard goods: having bought it is all we need to know
+    if (isRough({ ingredientId: id, location }) && id) {
+      const had = out.find((i) => i.ingredientId === id && i.location === location);
+      if (had) { out = out.map((i) => (i === had ? { ...i, low: false } : i)); return; }
+    }
     const twin = out.find((i) => i.ingredientId === id && (id || i.name === a.name)
       && i.unit === unit && i.location === location && i.expiresOn === expiresOn);
     out = twin
       ? out.map((i) => (i === twin ? { ...i, qty: round(i.qty + a.qty) } : i))
       : [...out, {
         id: `in-${today.getTime().toString(36)}-${n}`, ingredientId: id, name: a.name,
-        qty: round(a.qty), unit, location, expiresOn, expiryBucket: bucket,
+        qty: round(a.qty), unit, location, expiresOn, expiryBucket,
       }];
   });
   return out;

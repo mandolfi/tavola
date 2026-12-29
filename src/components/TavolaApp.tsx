@@ -9,19 +9,18 @@ import {
   expandPresence, generatePlan, normalizePerson, objectiveAvailable,
   planNeedsRepair, planNeedsVariantMigration, repairLeftovers,
   planTotals, presencePattern, presentPersons, servingsFor, sharedBaseIngredients,
-  recipeById, setCustomRecipes, setExtraRecipes, slotVariants, toggleVariantPin, variantServings,
+  recipeById, setCustomRecipes, setExtraRecipes, slotVariants, variantServings,
   type BreakfastPreset, type Diet, type FixedItem, type FixedMeal,
   type FixedMealPreset, type InventoryItem, type Locale, type MealType, type Objective,
   type MealVariant, type Person, type PlanSlot, type RecipeSourceMode, type ShoppingItem,
 } from "@/lib/core";
-import { WEEK_ROWS, weekPos } from "@/lib/week-order";
 import { ingredientById, type Recipe } from "@/lib/recipes";
 import { demoState, emptyState, normalizeState, type HouseholdState } from "@/lib/state";
 import {
-  CATALOG, CATALOG_CATEGORIES, EXPIRY_BUCKETS, bucketForDate, catalogById,
+  CATALOG, CATALOG_CATEGORIES, catalogById,
   catalogInCategory, expiryDateFor, frequentEntries, iconFor, searchCatalog,
   subgroupsInCategory,
-  type CatalogCategory, type CatalogEntry, type ExpiryBucket,
+  type CatalogCategory, type CatalogEntry,
 } from "@/lib/catalog";
 import { t, type DictKey } from "@/lib/i18n";
 import { authClient } from "@/lib/auth/client";
@@ -31,18 +30,20 @@ import { SHOP_URLS } from "@/lib/retailers";
 import { translateUnmappedIngredient } from "@/lib/themealdb";
 import { customRecipesToRecipes } from "@/lib/custom-recipes";
 import RecipesTab from "./RecipesTab";
-import WeekGrid, { LockButton } from "./WeekGrid";
+import WeekGrid from "./WeekGrid";
+import MealExtras from "./MealExtras";
+import Today from "./Today";
+import { weeklyTasting } from "@/lib/tasting";
 import type { WeatherResult } from "@/lib/weather";
 import type { City } from "@/lib/geocode";
 import Shopping from "./Shopping";
 import CloseWeek from "./CloseWeek";
-import PutAway, { pendingRows } from "./PutAway";
 import KnusprConnect, { useKnusprStatus } from "./KnusprConnect";
-import { shopRows } from "@/lib/shopping";
 import { fmtQty, uid } from "@/lib/format";
 import { mealKey } from "@/lib/pantry";
+import { estimateExpiry, isRough } from "@/lib/shelf";
 import {
-  mergeWeek, planNextWeek, projectedInventory, toggleEaten, weekPersons, weekView as viewWeek, type WeekId, type WeekView,
+  mergeWeek, planNextWeek, projectedInventory, weekPersons, weekView as viewWeek, type WeekId, type WeekView,
 } from "@/lib/weeks";
 
 const OBJECTIVES: Objective[] = ["zeroWaste", "lowCost", "lowCal", "balanced", "quick"];
@@ -53,7 +54,8 @@ const ALLERGENS: Record<Locale, Record<string, string>> = {
   de: { gluten: "Gluten", milk: "Milch", egg: "Ei", tree_nuts: "Schalenfrüchte", peanut: "Erdnuss", soy: "Soja", fish: "Fisch", shellfish: "Schalentiere", sesame: "Sesam", mustard: "Senf" },
 };
 
-type Tab = "week" | "recipes" | "home" | "family" | "shopping" | "account";
+type Tab = "today" | "week" | "shopping" | "home" | "settings";
+type Settings = "family" | "recipes" | "account";
 
 const itemName = (locale: Locale, item: InventoryItem) =>
   catalogById.get(item.ingredientId)?.names[locale]
@@ -135,8 +137,9 @@ export default function TavolaApp({ locale, authConfigured }: { locale: Locale; 
       .catch(() => { /* no weather, never invented */ });
     return () => { cancelled = true; };
   }, [state?.settings.lat, state?.settings.lon]);
-  const [tab, setTab] = useState<Tab>("week");
-  const [weekView, setWeekView] = useState<"grid" | "list">("grid");
+  const [tab, setTab] = useState<Tab>("today");
+  const [section, setSection] = useState<Settings>("family");
+  const [autoRun, setAutoRun] = useState(false);
   const [selected, setSelected] = useState<PlanSlot | null>(null);
   const [weekId, setWeekId] = useState<WeekId>("current");
   const [checking, setChecking] = useState<"close" | "pantry" | null>(null);
@@ -178,7 +181,7 @@ export default function TavolaApp({ locale, authConfigured }: { locale: Locale; 
 
   // The planner is slow: run it only on the tabs that show the plan, so that
   // editing who eats at home stays instant.
-  const needsPlan = tab === "week" || tab === "shopping";
+  const needsPlan = tab === "today" || tab === "week" || tab === "shopping";
   const currentSlots = useMemo(() => {
     if (!state) return [];
     if (!needsPlan) return state.slots;
@@ -271,20 +274,12 @@ export default function TavolaApp({ locale, authConfigured }: { locale: Locale; 
     return <Onboarding locale={locale} state={state} update={update} authConfigured={authConfigured} />;
   }
 
-  // left to right, the order in which they are used
   const tabs: { id: Tab; label: DictKey }[] = [
-    { id: "family", label: "app.family" }, { id: "recipes", label: "app.recipes" },
-    { id: "home", label: "app.home" }, { id: "week", label: "app.week" },
-    { id: "shopping", label: "app.shopping" }, { id: "account", label: "app.account" },
+    { id: "today", label: "tab.today" }, { id: "week", label: "app.week" }, { id: "shopping", label: "app.shopping" },
+    { id: "home", label: "app.home" }, { id: "settings", label: "tab.settings" },
   ];
-  const nextStep = (from: Tab) => {
-    const next = tabs[tabs.findIndex((x) => x.id === from) + 1];
-    return next && (
-      <button className="btn-primary mt-6 w-full" onClick={() => { setTab(next.id); window.scrollTo(0, 0); }}>
-        {t(locale, "flow.next", { step: t(locale, next.label) })} →
-      </button>
-    );
-  };
+  const open = (next: Tab, week?: WeekId) => { if (week) setWeekId(week); setTab(next); window.scrollTo(0, 0); };
+  const tasting = state.persons.some((p) => p.diets.includes("kid")) && slots.length ? weeklyTasting(state, slots) : null;
 
   return (
     <div className="mx-auto max-w-[1800px] px-4 pb-10">
@@ -296,15 +291,16 @@ export default function TavolaApp({ locale, authConfigured }: { locale: Locale; 
           </Link>
           <span className="text-sm font-semibold text-ink/60">{state.householdName}</span>
         </div>
-        <nav className="mt-2 flex gap-1.5 overflow-x-auto pb-1" aria-label="App">
+        <nav className="mt-2 flex gap-1 pb-1 sm:gap-1.5" aria-label="App">
           {tabs.map((x) => (
             <button key={x.id} onClick={() => setTab(x.id)}
               aria-pressed={tab === x.id}
-              className={`min-h-12 shrink-0 whitespace-nowrap rounded-full px-4 text-base font-bold ring-1 transition ${
+              aria-label={t(locale, x.label)}
+              className={`min-h-12 flex-auto whitespace-nowrap rounded-full px-1.5 text-sm font-bold ring-1 transition sm:flex-none sm:px-4 sm:text-base ${
                 tab === x.id
                   ? "bg-deepgreen text-cream ring-deepgreen"
                   : "bg-white/70 text-deepgreen ring-sand"}`}>
-              {t(locale, x.label)}
+              {x.id === "settings" ? (<><span aria-hidden className="sm:hidden">⚙️</span><span className="hidden sm:inline">{t(locale, x.label)}</span></>) : t(locale, x.label)}
             </button>
           ))}
         </nav>
@@ -336,134 +332,21 @@ export default function TavolaApp({ locale, authConfigured }: { locale: Locale; 
               <button className="btn-ghost !px-4 !py-2 text-sm" onClick={() => regenerate({ ...state.settings, seed: state.settings.seed + 1 })}>
                 {t(locale, "week.regenerate")}
               </button>
-              {shown === "current" && (
-                <button className="btn-ghost !px-4 !py-2 text-sm" disabled={!state.nextSlots.length}
-                  onClick={() => setChecking("close")}>
-                  ✓ {t(locale, "week.close")}
-                </button>
-              )}
               {(shown === "next" || !state.nextSlots.length) && (
-                <button className="btn-primary order-last w-full !py-2.5 sm:order-none sm:w-auto" onClick={() => { update((s) => ({ ...s, accepted: true })); setTab("shopping"); }}>
-                  {state.accepted ? t(locale, "week.accepted") : t(locale, "week.accept")}
+                <button className="btn-primary order-last w-full !py-2.5 sm:order-none sm:w-auto" onClick={() => { update((s) => ({ ...s, accepted: true })); setAutoRun(true); setTab("shopping"); }}>
+                  {state.accepted ? t(locale, "week.accepted") : t(locale, "week.approveOrder")}
                 </button>
               )}
-              <span className="ml-auto flex gap-1" role="group" aria-label="view">
-                {(["grid", "list"] as const).map((v) => (
-                  <button key={v} aria-pressed={weekView === v}
-                    className={`chip ${weekView === v ? "chip-on" : ""}`}
-                    onClick={() => setWeekView(v)}>
-                    {t(locale, v === "grid" ? "week.viewGrid" : "week.viewList")}
-                  </button>
-                ))}
-              </span>
             </div>
-            {shown === "current" && !state.nextSlots.length && (
-              <p className="mt-2 text-sm text-ink/60">{t(locale, "week.closeNeedsNext")}</p>
-            )}
-
-          {weekView === "grid" ? (
-            <WeekGrid key={shown} locale={locale} state={view} slots={slots} update={updateWeek}
-              onSelect={setSelected} skipped={skipped}
-              eaten={shown === "current" ? state.eaten : undefined}
-              onEaten={(day, meal) => update((s) => toggleEaten(s, day, meal))} />
-          ) : (
-          <div className="mt-5 grid gap-4 lg:grid-cols-7 md:grid-cols-2">
-            {WEEK_ROWS.map(({ day, meals }, row) => (
-              <div key={row} className="card p-3">
-                <h2 className="font-display text-lg text-deepgreen">{t(locale, `day.${day}` as DictKey)}</h2>
-                {slots.filter((s) => s.day === day && meals.includes(s.meal))
-                  .sort((a, b) => weekPos(a.day, a.meal) - weekPos(b.day, b.meal)).map((slot) => {
-                  const fixed = state.fixedMeals.find((f) => f.id === slot.fixedMealId);
-                  const breakfastPeople = slot.fixedBreakfast
-                    ? presentPersons(view.persons, slot.day, "breakfast") : [];
-                  const variants = slotVariants(slot, view.persons);
-                  const sharedBase = sharedBaseIngredients(slot, view.persons);
-                  const distinct = new Set(variants.map((v) => v.recipeId)).size;
-                  return (
-                    <div key={slot.meal}
-                      className={`mt-2 rounded-2xl bg-parchment/70 p-3 pb-1 ${
-                        variants.some((v) => v.manual) ? "ring-2 ring-terracotta" : ""}`}>
-                    <button onClick={() => setSelected(slot)}
-                      className="block w-full text-left">
-                      <span className="text-[11px] font-bold uppercase tracking-wide text-olive">
-                        {t(locale, `meal.${slot.meal}` as DictKey)}
-                        {slot.fixedMealId || slot.fixedBreakfast ? ` · ${t(locale, "fixed.badge")}` : slot.locked ? " 🔒" : ""}{slot.leftover && !slot.fixedMealId ? ` · ${t(locale, "meal.leftover")}` : ""}
-                        {distinct > 1 ? ` · ${t(locale, "meal.preparations", { n: distinct })}` : ""}
-                      </span>
-                      {slot.fixedBreakfast ? (
-                        <span className="block text-sm font-semibold leading-snug">
-                          {breakfastPeople.map((p) => `${firstName(p.name)}: ${t(locale, `breakfast.${p.breakfast?.preset ?? "milkCereals"}` as DictKey)}`).join(" · ") || "—"}
-                        </span>
-                      ) : fixed ? (
-                        <span className="block text-sm font-semibold leading-snug">
-                          {t(locale, `fixed.${fixed.preset}` as DictKey)}
-                        </span>
-                      ) : slot.skipped || !variants.length ? (
-                        <span className="block text-sm font-semibold leading-snug">{t(locale, "meal.out")}</span>
-                      ) : (
-                        <span className="mt-0.5 block space-y-1">
-                          {variants.map((variant) => {
-                            const recipe = recipeById(variant.recipeId);
-                            return (
-                              <span key={variant.personIds.join("-")} className="block text-sm leading-snug">
-                                {variants.length > 1 && (
-                                  <span className="font-bold text-deepgreen">{variantNames(variant, view.persons)}: </span>
-                                )}
-                                <span className="font-semibold">{recipe?.names[locale] ?? "—"}</span>
-                                {recipe?.source === "themealdb" && (
-                                  <span className="ml-1 rounded-full bg-olive/15 px-1.5 py-0.5 text-[10px] font-bold text-olive">TheMealDB</span>
-                                )}
-                                {recipe?.source === "custom" && (
-                                  <span className="ml-1 rounded-full bg-terracotta/15 px-1.5 py-0.5 text-[10px] font-bold text-terracotta">{t(locale, "recipes.sourceCustom")}</span>
-                                )}
-                                {variant.manual && (
-                                  <span className="ml-1 rounded-full bg-terracotta px-1.5 py-0.5 text-[10px] font-bold text-white">{t(locale, "pin.manual")}</span>
-                                )}
-                                {variant.leftover ? ` · ${leftoverLabel(locale, variant)}` : ""}
-                              </span>
-                            );
-                          })}
-                          {sharedBase.length > 0 && (
-                            <span className="block text-xs font-semibold text-olive">
-                              {t(locale, "meal.sharedBase", {
-                                items: sharedBase.map((id) => ingredientById.get(id)?.names[locale] ?? id).join(" + "),
-                              })}
-                            </span>
-                          )}
-                          <span className="block text-xs text-ink/55">
-                            {t(locale, "week.whoEats", { n: presentPersons(view.persons, slot.day, slot.meal).length })}
-                          </span>
-                        </span>
-                      )}
-                    </button>
-                    {slot.meal !== "breakfast" && !fixed && !slot.skipped && (
-                      <div className="flex items-center justify-center gap-1">
-                        {variants.filter((v) => !v.leftover).map((variant) => (
-                          <span key={variant.personIds.join("-")}
-                            className="flex items-center">
-                            {variants.length > 1 && (
-                              <span className="text-[11px] font-bold text-deepgreen">
-                                {variantNames(variant, view.persons)}
-                              </span>
-                            )}
-                            <LockButton locale={locale}
-                              locked={Boolean(variant.manual)}
-                              dish={recipeById(variant.recipeId)?.names[locale] ?? ""}
-                              onToggle={() => updateView((st) => ({
-                                ...st, accepted: false,
-                                slots: toggleVariantPin(
-                                  st.slots, slot.day, slot.meal, variant.personIds),
-                              }))} />
-                          </span>
-                        ))}
-                      </div>
-                    )}
-                    </div>
-                  );
-                })}
-              </div>
-            ))}
-          </div>
+          <WeekGrid key={shown} locale={locale} state={view} slots={slots} update={updateWeek} onSelect={setSelected} />
+          {tasting && (
+            <p className="mt-3 flex flex-wrap items-center gap-2 rounded-2xl bg-parchment p-3 text-sm font-semibold text-deepgreen">
+              🥄 {t(locale, "kids.tasting", { food: tasting.names[locale] })}
+              <button className="chip min-h-11" disabled={state.customItems.some((x) => x.name === tasting.names[locale])}
+                onClick={() => update((s) => ({ ...s, customItems: [...s.customItems, { id: uid(), name: tasting.names[locale], qty: 1 }] }))}>
+                {t(locale, "kids.addToList")}
+              </button>
+            </p>
           )}
 
           <details className="mt-6">
@@ -594,39 +477,37 @@ export default function TavolaApp({ locale, authConfigured }: { locale: Locale; 
       )}
 
       <div className="mx-auto max-w-6xl">
-      {tab === "recipes" && (
-        <>
-          <RecipesTab locale={locale} state={state} update={update} />
-          {nextStep("recipes")}
-        </>
+      {tab === "today" && (
+        <Today locale={locale} state={state} currentSlots={currentSlots} nextSlots={state.nextSlots} update={update}
+          onPlan={() => { update((s) => planNextWeek(s, weather?.tempsByWeekday)); open("week", "next"); }}
+          onApprove={() => open("week", "next")} onList={() => open("shopping")} onClose={() => setChecking("close")} />
       )}
+      {tab === "settings" && (
+        <div className="mt-4 flex flex-wrap gap-1.5">
+          {(["family", "recipes", "account"] as Settings[]).map((x) => (
+            <button key={x} aria-pressed={section === x} className={`chip min-h-11 !px-4 ${section === x ? "chip-on" : ""}`}
+              onClick={() => setSection(x)}>{t(locale, `app.${x}` as DictKey)}</button>
+          ))}
+        </div>
+      )}
+      {tab === "settings" && section === "recipes" && <RecipesTab locale={locale} state={state} update={update} />}
       {tab === "home" && (
         <>
-          <div className="mt-4">
-            <button className="btn-ghost" onClick={() => setChecking("pantry")}>{t(locale, "pantry.check")}</button>
-            <PutAway locale={locale} title={t(locale, "pantry.fromOnline")} update={update}
-              rows={pendingRows(shopRows(state, state.nextSlots.length ? viewWeek(state, "next").slots : state.slots), "online")} />
-          </div>
+          <button className="btn-ghost mt-4" onClick={() => setChecking("pantry")}>{t(locale, "pantry.check")}</button>
           <HomeTab locale={locale} state={state} update={update} />
-          {nextStep("home")}
         </>
       )}
-      {tab === "family" && (
-        <>
-          <FamilyTab locale={locale} state={state} update={update} />
-          {nextStep("family")}
-        </>
-      )}
+      {tab === "settings" && section === "family" && <FamilyTab locale={locale} state={state} update={update} />}
       {tab === "shopping" && (
         <>
           <p className="mt-4 font-display text-lg text-deepgreen">
             {t(locale, "shop.forWeek", { week: t(locale, shown === "next" ? "week.next" : "week.current") })}
           </p>
           <ShoppingPage key={shown} locale={locale} state={view} slots={toCook} stock={stock} update={update}
-            goWeek={() => { setWeekId(shown); setTab("week"); }} />
+            autoRun={autoRun} onAutoRun={() => setAutoRun(false)} goWeek={() => open("week", shown)} />
         </>
       )}
-      {tab === "account" && (
+      {tab === "settings" && section === "account" && (
         <AccountTab locale={locale} state={state} update={update} authConfigured={authConfigured}
           onSignOut={async () => {
             if (authConfigured) await authClient.signOut().catch(() => {});
@@ -642,7 +523,7 @@ export default function TavolaApp({ locale, authConfigured }: { locale: Locale; 
       )}
       {selected && (
         <MealDetail locale={locale} slot={slots.find((s) => s.day === selected.day && s.meal === selected.meal) ?? selected}
-          state={view} onClose={() => setSelected(null)} patchSlot={patchSlot} />
+          state={view} onClose={() => setSelected(null)} patchSlot={patchSlot} updateWeek={updateWeek} />
       )}
     </div>
   );
@@ -702,8 +583,9 @@ function Onboarding({ locale, state, update, authConfigured }: {
   );
 }
 
-function MealDetail({ locale, slot, state, onClose, patchSlot }: {
-  locale: Locale; slot: PlanSlot; state: HouseholdState;
+function MealDetail({ locale, slot, state, onClose, patchSlot, updateWeek }: {
+  locale: Locale; slot: PlanSlot; state: WeekView;
+  updateWeek: (fn: (v: WeekView) => WeekView) => void;
   onClose: () => void; patchSlot: (s: PlanSlot, p: Partial<PlanSlot>) => void;
 }) {
   const servings = slot.servingsOverride ?? servingsFor(state.persons, slot.day, slot.meal);
@@ -758,14 +640,12 @@ function MealDetail({ locale, slot, state, onClose, patchSlot }: {
           <span className="text-sm font-semibold">{t(locale, "meal.servings")}</span>
           <Stepper label={t(locale, "meal.servings")} value={servings} min={0} max={12} step={0.5}
             onChange={(v) => patchSlot(slot, { servingsOverride: v })} />
-          <button className="chip" onClick={() => patchSlot(slot, { locked: !slot.locked })}>
-            {slot.locked ? t(locale, "meal.unlock") : t(locale, "meal.lock")}
-          </button>
           <button className="chip" onClick={() => patchSlot(slot, { skipped: !slot.skipped })}>
             {slot.skipped ? t(locale, "meal.unskip") : t(locale, "meal.skip")}
           </button>
         </div>
         )}
+        <MealExtras locale={locale} slot={slot} view={state} updateWeek={updateWeek} />
 
         {!slot.skipped && !slot.fixedMealId && !slot.fixedBreakfast && variants.map((variant) => {
           const recipe = recipeById(variant.recipeId);
@@ -774,7 +654,8 @@ function MealDetail({ locale, slot, state, onClose, patchSlot }: {
           const names = variantNames(variant, state.persons);
           const alternatives = alternativesFor(slot, state.persons, state.settings, 4, variant.personIds, state.inventory);
           return (
-            <section key={variant.personIds.join("-")} className="mt-6 rounded-3xl bg-white p-4 ring-1 ring-sand">
+            <details key={variant.personIds.join("-")} className="mt-4 rounded-3xl bg-white p-4 ring-1 ring-sand">
+              <summary className="cursor-pointer font-bold text-deepgreen">{t(locale, "card.recipe")} · {recipe.names[locale]}</summary>
               <h3 className="font-display text-xl text-deepgreen">
                 {variants.length > 1
                   ? `${t(locale, "meal.forGroup", { names })}: ${recipe.names[locale]}`
@@ -880,7 +761,7 @@ function MealDetail({ locale, slot, state, onClose, patchSlot }: {
                   ))}
                 </div>
               </>)}
-            </section>
+            </details>
           );
         })}
       </div>
@@ -1014,7 +895,6 @@ function HomeTab({ locale, state, update }: {
   const [qty, setQty] = useState(1);
   const [unitChoice, setUnitChoice] = useState<"base" | "big" | "pack">("base");
   const [location, setLocation] = useState<InventoryItem["location"]>("fridge");
-  const [bucket, setBucket] = useState<ExpiryBucket>("nextWeek");
   const [addedId, setAddedId] = useState<string | null>(null);
   const [editId, setEditId] = useState<string | null>(null);
   const [flashId, setFlashId] = useState<string | null>(null);
@@ -1047,12 +927,11 @@ function HomeTab({ locale, state, update }: {
   const pick = (e: CatalogEntry) => {
     setEntry(e); setCustomName(null);
     setQty(e.defaultQty); setUnitChoice("base"); setLocation(e.location);
-    setBucket(e.location === "pantry" ? "longLife" : e.location === "freezer" ? "afterNextWeek" : "thisWeek");
     setAddedId(null);
   };
   const pickCustom = (name: string) => {
     setEntry(null); setCustomName(name);
-    setQty(1); setUnitChoice("pack"); setLocation("pantry"); setBucket("nextWeek");
+    setQty(1); setUnitChoice("pack"); setLocation("pantry");
   };
 
   const unitLabel = (e: CatalogEntry | null) =>
@@ -1070,8 +949,7 @@ function HomeTab({ locale, state, update }: {
       unit: unitChoice === "pack" ? "pack" : baseUnit,
       packSize: unitChoice === "pack" ? (entry?.packSize ?? 1) : undefined,
       location,
-      expiresOn: expiryDateFor(bucket),
-      expiryBucket: bucket,
+      ...estimateExpiry(entry?.id ?? "", location),
     };
     if (unitChoice === "big") item.qty = qty * 1000;
     update((s) => ({ ...s, inventory: [...s.inventory, item] }));
@@ -1087,9 +965,6 @@ function HomeTab({ locale, state, update }: {
       {addedId === e.id ? "✓ " : ""}{e.names[locale]}
     </button>
   );
-
-  const daysLeft = (iso: string) =>
-    Math.round((new Date(iso + "T12:00:00").getTime() - new Date().setHours(12, 0, 0, 0)) / 86400000);
 
   return (
     <section className="mt-5">
@@ -1202,18 +1077,6 @@ function HomeTab({ locale, state, update }: {
               <span className="text-sm text-ink/55">{qty} {unitLabel(entry)}</span>
             </div>
 
-            <div className="mt-4">
-              <span className="text-sm font-semibold">{t(locale, "home.whenExpires")}</span>
-              <div className="mt-2 grid grid-cols-2 gap-2">
-                {EXPIRY_BUCKETS.map((b) => (
-                  <button key={b.id} aria-pressed={bucket === b.id}
-                    className={`chip min-h-11 justify-center !px-2 !py-2 text-center !text-[13px] leading-tight ${bucket === b.id ? "chip-on" : ""}`}
-                    onClick={() => setBucket(b.id)}>
-                    {t(locale, `home.exp.${b.id}` as DictKey)}
-                  </button>
-                ))}
-              </div>
-            </div>
 
             <div className="mt-4 flex flex-wrap items-center gap-2">
               <span className="text-sm font-semibold">{t(locale, "home.where")}:</span>
@@ -1264,8 +1127,6 @@ function HomeTab({ locale, state, update }: {
             <h3 className="font-display text-lg text-deepgreen">{t(locale, `home.${loc}` as DictKey)}</h3>
             <ul className="mt-2 divide-y divide-sand/70">
               {items.map((item) => {
-                const d = daysLeft(item.expiresOn);
-                const b = item.expiryBucket ?? bucketForDate(item.expiresOn);
                 return (
                   <li key={item.id} className={`flex flex-wrap items-center justify-between gap-2 rounded-xl px-2 py-2 ${lastAdded?.itemId === item.id || flashId === item.id ? "pop-in bg-olive/15 ring-1 ring-olive" : ""}`}>
                     <button type="button" className="min-w-0 flex-1 py-1 text-left"
@@ -1273,16 +1134,14 @@ function HomeTab({ locale, state, update }: {
                       onClick={() => setEditId(item.id)}>
                       <span className="font-semibold">{itemName(locale, item)}</span>
                       <span className="ml-2 text-sm text-ink/60">
-                        {item.unit === "pack" ? `${item.qty} ${t(locale, "home.packsUnit")}` : fmtQty(item.qty, item.unit)}
+                        {isRough(item) ? t(locale, item.low ? "home.low" : "home.have")
+                          : item.unit === "pack" ? `${item.qty} ${t(locale, "home.packsUnit")}` : fmtQty(item.qty, item.unit)}
                       </span>
                       {inventoryTag(item) !== "normal" && (
                         <span className={`ml-2 rounded-full px-2 py-0.5 text-xs font-bold ${inventoryTag(item) === "expiredCheck" ? "bg-red-100 text-red-800" : inventoryTag(item) === "staple" ? "bg-parchment text-ink/60" : "bg-amber-100 text-amber-900"}`}>
                           {t(locale, `home.tag.${inventoryTag(item)}` as DictKey)}
                         </span>
                       )}
-                      <span className="block text-xs text-ink/55">
-                        {t(locale, `home.exp.${b}` as DictKey)} · {item.expiresOn}
-                      </span>
                     </button>
                     <button className="chip min-h-11 !px-3.5" aria-label={`${t(locale, "home.edit")} ${itemName(locale, item)}`}
                       onClick={() => setEditId(item.id)}>
@@ -1328,8 +1187,8 @@ function InventoryEditSheet({ locale, item, progress, hasNext, onCancel, onSave 
   const [unitChoice, setUnitChoice] = useState(initialChoice);
   const [qty, setQty] = useState(initialChoice === "big" ? item.qty / 1000 : item.qty);
   const [location, setLocation] = useState(item.location);
-  const initialBucket = item.expiryBucket ?? bucketForDate(item.expiresOn);
-  const [bucket, setBucket] = useState<ExpiryBucket>(initialBucket);
+  const [soon, setSoon] = useState(false);
+  const [low, setLow] = useState(Boolean(item.low));
   const [confirmRemove, setConfirmRemove] = useState(false);
 
   const factor = (u: typeof unitChoice) => (u === "big" ? 1000 : u === "pack" ? packSize : 1);
@@ -1352,10 +1211,8 @@ function InventoryEditSheet({ locale, item, progress, hasNext, onCancel, onSave 
     unit: unitChoice === "pack" ? "pack" : baseUnit,
     packSize: unitChoice === "pack" ? packSize : undefined,
     location,
-    // Keep the exact date when the bucket was not touched, so duplicates
-    // with different expiries stay distinct; a new bucket re-dates it.
-    expiresOn: bucket === initialBucket ? item.expiresOn : expiryDateFor(bucket),
-    expiryBucket: bucket,
+    low,
+    ...(soon ? { expiresOn: expiryDateFor("thisWeek"), expiryBucket: "thisWeek" as const } : {}),
   });
 
   return (
@@ -1381,7 +1238,7 @@ function InventoryEditSheet({ locale, item, progress, hasNext, onCancel, onSave 
             className="chip min-h-11 shrink-0 !px-3.5" onClick={onCancel}>✕</button>
         </div>
 
-        <div className="mt-4 flex flex-wrap items-center gap-3">
+        <div className={`mt-4 flex-wrap items-center gap-3 ${isRough(item) ? "hidden" : "flex"}`}>
           <span className="text-sm font-semibold">{t(locale, "home.qty")}</span>
           <Stepper label={t(locale, "home.qty")} value={qty} min={0} max={10000} step={step} onChange={setQty} />
           <span className="flex flex-wrap gap-1.5" role="group" aria-label={t(locale, "home.unit")}>
@@ -1396,18 +1253,17 @@ function InventoryEditSheet({ locale, item, progress, hasNext, onCancel, onSave 
         </div>
         {qty === 0 && <p className="mt-2 text-sm font-semibold text-clay">{t(locale, "home.zeroHint")}</p>}
 
-        <div className="mt-4">
-          <span className="text-sm font-semibold">{t(locale, "home.whenExpires")}</span>
-          <div className="mt-2 grid grid-cols-2 gap-2">
-            {EXPIRY_BUCKETS.map((b) => (
-              <button key={b.id} type="button" aria-pressed={bucket === b.id}
-                className={`chip min-h-11 justify-center !px-2 !py-2 text-center !text-[13px] leading-tight ${bucket === b.id ? "chip-on" : ""}`}
-                onClick={() => setBucket(b.id)}>
-                {t(locale, `home.exp.${b.id}` as DictKey)}
-              </button>
+        {isRough(item) ? (
+          <div className="mt-4 flex gap-2">
+            {([false, true] as const).map((v) => (
+              <button key={String(v)} type="button" aria-pressed={low === v} className={`chip min-h-11 !px-3.5 ${low === v ? "chip-on" : ""}`}
+                onClick={() => setLow(v)}>{t(locale, v ? "home.low" : "home.have")}</button>
             ))}
           </div>
-        </div>
+        ) : (
+          <button type="button" aria-pressed={soon} className={`chip mt-4 min-h-11 !px-3.5 ${soon ? "chip-on" : ""}`}
+            onClick={() => setSoon(!soon)}>{t(locale, "home.useNow")}</button>
+        )}
 
         <div className="mt-4 flex flex-wrap items-center gap-2">
           <span className="text-sm font-semibold">{t(locale, "home.where")}:</span>
@@ -1752,10 +1608,13 @@ function TokenEditor({ locale, label, values, onChange }: {
   );
 }
 
-function ShoppingPage(props: Omit<React.ComponentProps<typeof Shopping>, "picnicConnected" | "knusprConnected">) {
+function ShoppingPage(props: Omit<React.ComponentProps<typeof Shopping>, "connected">) {
   const { status: picnic } = usePicnicStatus();
   const { status: knuspr } = useKnusprStatus();
-  return <Shopping {...props} picnicConnected={Boolean(picnic?.connected)} knusprConnected={Boolean(knuspr?.connected)} />;
+  return <Shopping {...props} connected={{
+    picnic: picnic === null ? null : Boolean(picnic.connected),
+    knuspr: knuspr === null ? null : Boolean(knuspr.connected),
+  }} />;
 }
 
 function CityPicker({ locale, city, onPick }: {
@@ -1900,6 +1759,16 @@ function AccountTab({ locale, state, update, authConfigured, onSignOut }: {
       <h2 className="label mt-6">{t(locale, "account.weatherPlace")}</h2>
       <CityPicker locale={locale} city={state.settings.city ?? (state.settings.lat == null ? "München" : "")}
         onPick={(c) => update((s) => ({ ...s, settings: { ...s.settings, city: c.label, lat: c.lat, lon: c.lon } }))} />
+      <h2 className="label mt-6">{t(locale, "order.shop")}</h2>
+      <div className="flex gap-2">
+        {(["picnic", "knuspr"] as const).map((x) => (
+          <button key={x} aria-pressed={(state.settings.shop ?? "picnic") === x}
+            className={`chip min-h-11 !px-4 ${(state.settings.shop ?? "picnic") === x ? "chip-on" : ""}`}
+            onClick={() => update((s) => ({ ...s, settings: { ...s.settings, shop: x } }))}>
+            {x === "picnic" ? "Picnic" : "Knuspr"}
+          </button>
+        ))}
+      </div>
       <PicnicConnect locale={locale} />
       <KnusprConnect locale={locale} />
       <div className="mt-8 flex flex-col gap-3">

@@ -29,6 +29,20 @@ describe("priceFor", () => {
 });
 
 describe("bestOption", () => {
+  it("never orders a spread for an avocado, but any plain yoghurt is yoghurt", () => {
+    expect(bestOption([cand("Tartex Avocado Abendbrotaufstrich", "140 g", 199)], { toBuy: 2, unit: "pc", packs: 2, key: "avocado" }, "Avocado")).toBeNull();
+    expect(bestOption([cand("Bio Naturjoghurt", "500 g", 99)], { toBuy: 500, unit: "g", packs: 1 }, "Joghurt")).not.toBeNull();
+  });
+  it("skips seasoning mixes, flavoured yoghurt and ready meals", () => {
+    const pick = (name: string, term: string) => bestOption([cand(name, "500 g", 99)], { toBuy: 300, unit: "g", packs: 1 }, term);
+    expect(pick("Ostmann Let's Do Avocado", "Avocado")).toBeNull();
+    expect(pick("BIO Griechischer Joghurt Vanille", "Griechischer Joghurt")).toBeNull();
+    expect(pick("iglo Veggie Love Kürbis Quinoa", "Quinoa")).toBeNull();
+  });
+  it("never orders soap for an avocado", () => {
+    expect(bestOption([cand("CD milde Seife Avocado", "125 g", 79)], { toBuy: 2, unit: "pc", packs: 2, key: "avocado" }, "Avocado")).toBeNull();
+  });
+
   it("takes the cheaper total for the needed quantity among matching names", () => {
     const need = { toBuy: 1000, unit: "g" as const, packs: 2 };
     const best = bestOption([cand("Milch klein", "250 g", 150), cand("Milch groß", "1 kg", 450), cand("Banane", "1 kg", 50)], need, "Milch");

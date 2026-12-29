@@ -2,6 +2,7 @@
 // from home, where the rest is bought. Pure, shared by both screens.
 import { ingredientById } from "./recipes";
 import { shopTerm } from "./shops";
+import { countedStock } from "./shelf";
 import { catalogById } from "./catalog";
 import { buildGroceryPlan, type DepartmentId, type DishRef, type PurchaseRecord } from "./grocery";
 import type { HouseholdState } from "./state";
@@ -32,7 +33,7 @@ export interface ShopRow {
 export function shopRows(state: HouseholdState, slots: PlanSlot[], today = new Date()): ShopRow[] {
   const since = today.getTime() - 6 * 24 * 3600 * 1000;
   const plan = buildGroceryPlan({
-    slots, persons: state.persons, inventory: state.inventory, fixedMeals: state.fixedMeals,
+    slots, persons: state.persons, inventory: countedStock(state.inventory), fixedMeals: state.fixedMeals,
     customItems: state.customItems, packOverrides: state.packOverrides,
   });
   return plan.items.map((item) => {

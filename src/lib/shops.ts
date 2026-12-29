@@ -54,7 +54,9 @@ export function priceFor(candidate: ShopCandidate, need: Need): Priced {
 const OTHER_PRODUCT = ["saft", "drink", "limonade", "wasser", "öl", "olivenöl", "chips", "snack",
   "soße", "sauce", "dressing", "gewürz", "getrocknet", "tee", "eistee", "joghurt", "eis", "minze",
   "aufstrich", "bonbon", "balls", "bites", "salami", "knödel", "shot", "kandiert", "gemahlen",
-  "gerebelt", "flocken", "gepufft", "trocken", "kichererbsen", "bowl", "knochen", "shampoo", "duft", "nektar", "sirup", "suppe", "brei", "kekse"];
+  "gerebelt", "flocken", "gepufft", "trocken", "kichererbsen", "bowl", "knochen", "shampoo", "duft", "nektar", "sirup", "suppe", "brei", "kekse",
+  "seife", "duschgel", "dusche", "creme", "lotion", "maske", "balsam", "spülung", "deo", "kerze", "samen",
+  "ostmann", "vanille", "erdbeer", "veggie"];
 // hyphenated words stay together: "Spinat-Parmesan-Knödel" is a dumpling
 const words = (s: string) => s.toLowerCase().split(/[^a-zäöüß-]+/).filter(Boolean);
 const stem = (w: string) => (w.length > 4 ? w.replace(/(en|n|e|s)$/, "") : w);
@@ -71,7 +73,9 @@ export function isSure(candidate: ShopCandidate, term: string, need: Need): bool
   const main = words(full.split(/ mit | und | & /i)[0]).map((w) => stem(w.replace(/(.{4})filet$/, "$1")));
   if (!wanted.length) return false;
   const found = wanted.every((w) => main.some((n) => n.endsWith(stem(w))));
-  const other = words(full).some((n) => OTHER_PRODUCT.includes(n) && !wanted.includes(n));
+  // German glues words together: an "Abendbrotaufstrich" is a spread too
+  const other = words(full).some((n) => !wanted.includes(n) && OTHER_PRODUCT.some((o) =>
+    n === o || (o.length >= 5 && n.endsWith(o) && !wanted.some((w) => w.endsWith(o)))));
   return found && !other && (need.unit == null || sizeIn(candidate.unitQuantity, need.unit, need.key) != null);
 }
 

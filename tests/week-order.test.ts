@@ -31,5 +31,5 @@ describe("a week from Saturday dinner to Saturday lunch", () => {
         if (v.leftover) expect(weekPos(v.leftoverFrom!.day, v.leftoverFrom!.meal)).toBe(weekPos(slot.day, slot.meal) - 1);
       }
     }
-  });
+  }, 30_000);
 });

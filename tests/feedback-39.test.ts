@@ -66,15 +66,13 @@ describe("CR39 lock toggle", () => {
       (v) => v.recipeId === variant.recipeId && v.manual)).toBe(true);
   });
 
-  it("no Move button on cards; centred lock in grid and list", () => {
+  it("no Move or lock button on cards; the lock is in the meal sheet", () => {
     const grid = readFileSync("src/components/WeekGrid.tsx", "utf8");
-    const app = readFileSync("src/components/TavolaApp.tsx", "utf8");
+    const sheet = readFileSync("src/components/MealExtras.tsx", "utf8");
     expect(grid).not.toContain("week.moveTo");
-    expect(grid).toContain("data-lock-button");
-    expect(grid).toContain("justify-center");
-    expect(app).toContain("LockButton");
+    expect(grid).not.toContain("toggleVariantPin");
+    expect(sheet).toContain("toggleVariantPin");
     const i18n = readFileSync("src/lib/i18n.ts", "utf8");
-    expect(i18n.match(/"pin\.lock"/g)).toHaveLength(3);
-    expect(i18n.match(/"pin\.unlock"/g)).toHaveLength(3);
+    expect(i18n.match(/"meal\.lock"/g)).toHaveLength(3);
   });
 });

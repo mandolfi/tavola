@@ -30,6 +30,8 @@ export interface HouseholdState {
   lastStock: import("./pantry").StockLine[];
   /** ingredients the current week is cooked without */
   currentSkips: string[];
+  /** online order waiting for "did it arrive?" */
+  order: { shop: "picnic" | "knuspr"; at: string } | null;
   accepted: boolean;
   customItems: { id: string; name: string; qty: number }[];
   checked: string[];
@@ -94,6 +96,7 @@ export function demoState(): HouseholdState {
     eaten: {},
     lastStock: [],
     currentSkips: [],
+    order: null,
     accepted: false,
     customItems: [],
     checked: [],
@@ -139,6 +142,7 @@ export function emptyState(): HouseholdState {
     eaten: {},
     lastStock: [],
     currentSkips: [],
+    order: null,
     accepted: false,
     customItems: [],
     checked: [],
@@ -155,6 +159,12 @@ export function emptyState(): HouseholdState {
  * fills missing fields from demo defaults, expands legacy weekday/weekend
  * presence into the 7-day grid, and keeps old inventory items untouched.
  */
+function pendingOrder(purchases: HouseholdState["purchases"] | undefined): HouseholdState["order"] {
+  const recent = Date.now() - 6 * 24 * 3600 * 1000;
+  const waiting = Object.values(purchases ?? {}).find((p) => p.status === "picnic" && !p.stocked && Date.parse(p.updatedAt) > recent);
+  return waiting ? { shop: waiting.picnic?.shop ?? "picnic", at: waiting.updatedAt } : null;
+}
+
 export function normalizeState(raw: unknown): HouseholdState {
   const base = demoState();
   if (!raw || typeof raw !== "object") return base;
@@ -198,6 +208,7 @@ export function normalizeState(raw: unknown): HouseholdState {
     eaten: r.eaten ?? {},
     lastStock: Array.isArray(r.lastStock) ? r.lastStock : [],
     currentSkips: Array.isArray(r.currentSkips) ? r.currentSkips : [],
+    order: r.order !== undefined ? r.order : pendingOrder(r.purchases),
     customItems: Array.isArray(r.customItems) ? r.customItems : [],
     checked: Array.isArray(r.checked) ? r.checked : [],
     packOverrides: r.packOverrides ?? {},

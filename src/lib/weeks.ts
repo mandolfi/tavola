@@ -74,7 +74,7 @@ export function planNextWeek(state: HouseholdState, weatherByDay?: Weather): Hou
   const settings = { ...state.settings, seed: state.settings.seed + 1 };
   return {
     ...state, settings, accepted: false, purchases: {}, checked: [], packOverrides: {},
-    shopChoice: {}, noHome: {},
+    shopChoice: {}, noHome: {}, order: null,
     nextPresence: {},
     nextSlots: generatePlan({
       persons: state.persons, inventory: projectedInventory(state), settings, fixedMeals: state.fixedMeals,
@@ -115,7 +115,7 @@ export function closeWeek(state: HouseholdState): HouseholdState {
   return {
     ...state, slots: state.nextSlots, presence: state.nextPresence, nextSlots: [], nextPresence: {},
     purchases: {}, checked: [], packOverrides: {}, customItems: [],
-    shopChoice: {}, noHome: {}, eaten: {},
+    shopChoice: {}, noHome: {}, eaten: {}, order: null,
     currentSkips: Object.entries(state.shopChoice).filter(([, c]) => c === "skip").map(([k]) => k),
   };
 }

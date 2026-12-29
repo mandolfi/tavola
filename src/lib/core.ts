@@ -101,6 +101,8 @@ export interface InventoryItem {
   location: Location;
   expiresOn: string; // ISO date yyyy-mm-dd
   /** simplified expiry choice the user picked, if any */
+  /** cupboard goods: running out */
+  low?: boolean;
   expiryBucket?: "thisWeek" | "nextWeek" | "afterNextWeek" | "longLife";
 }
 
@@ -128,7 +130,7 @@ export function inventoryDisplayOrder(inventory: InventoryItem[]): InventoryItem
 export function applyInventoryEdit(
   inventory: InventoryItem[],
   id: string,
-  patch: Partial<Pick<InventoryItem, "qty" | "unit" | "packSize" | "location" | "expiresOn" | "expiryBucket">>,
+  patch: Partial<Pick<InventoryItem, "qty" | "unit" | "packSize" | "location" | "expiresOn" | "expiryBucket" | "low">>,
 ): { inventory: InventoryItem[]; outcome: InventoryEditOutcome; mergedIntoId?: string } {
   const current = inventory.find((i) => i.id === id);
   if (!current) return { inventory, outcome: "notFound" };
@@ -204,6 +206,10 @@ export interface PlanSettings {
   city?: string;
   budget: number | null;
   maxWeekdayMinutes: number;
+  /** where the online order goes */
+  shop?: "picnic" | "knuspr";
+  /** 👍 / 👎 per recipe */
+  ratings?: Record<string, 1 | -1>;
   vegetarianDays: number;
   includeSnack: boolean;
   seed: number;
@@ -906,6 +912,8 @@ export function inventoryCoverage(
   };
 }
 
+const ASSEMBLY_RE = /wrap|taco|fajita|pizza|burrito|bowl|piadina|quesadilla|burger|hot-dog/;
+
 export function generatePlan(input: GenerateInput): PlanSlot[] {
   const { persons, inventory, settings } = input;
   const today = input.today ?? new Date();
@@ -930,6 +938,8 @@ export function generatePlan(input: GenerateInput): PlanSlot[] {
     if (s.locked || s.skipped) preserved.set(`${s.day}-${s.meal}`, s);
   }
 
+  const hasBook = allRecipes().filter((r) => r.source === "custom" && r.mealTypes.includes("dinner")).length >= 6;
+  const hasKids = persons.some((p) => p.diets.includes("kid"));
   const candidateCache = new Map<string, Recipe[]>();
   let best: { slots: PlanSlot[]; score: number } | null = null;
   const iterations = 24;
@@ -961,6 +971,8 @@ export function generatePlan(input: GenerateInput): PlanSlot[] {
     const groupMeatDinners = new Map<string, number>();
     const groupPrevDinner = new Map<string, { protein: string; cuisine: string }>();
     let leftoverCount = 0;
+    // with a household book, the database only brings one or two new ideas
+    const newIdeas = new Set<string>();
     let prevDayVariants: { variants: MealVariant[]; from: { day: number; meal: MealType } }[] = [];
     let todayCookedVariants: { variants: MealVariant[]; from: { day: number; meal: MealType } }[] = [];
     // CR15: recipes already COOKED this week (any group, any meal).
@@ -1263,6 +1275,14 @@ export function generatePlan(input: GenerateInput): PlanSlot[] {
               * (settings.objective === "zeroWaste" ? 1.7 : 1)
               + rand() * 2.4 + affinityFor(gk, r.id);
             if (avoid.has(r.id)) score -= 70; // cooked last week (CR40 scale)
+            const rating = settings.ratings?.[r.id];
+            if (rating) score += rating > 0 ? 10 : -60;
+            if (hasBook && r.source !== "custom" && meal === "dinner") {
+              if (newIdeas.size >= 2 && !newIdeas.has(r.id)) score -= 100;
+              else if (!newIdeas.size) score += 22;
+            }
+            // Children: dishes everyone assembles from a common base.
+            if (hasKids && meal === "dinner" && ASSEMBLY_RE.test(r.id)) score += 5;
             // CR26: the household book is the primary pool.
             if (r.source === "custom") {
               score += 18;
@@ -1440,6 +1460,7 @@ export function generatePlan(input: GenerateInput): PlanSlot[] {
           if (meal === "lunch") dayProteinByGroup.set(gk, r.mainProtein);
           variants.push({ personIds: group.persons.map((p) => p.id), recipeId: r.id });
           chosenRecipes.push(r);
+          if (hasBook && r.source !== "custom" && meal === "dinner") newIdeas.add(r.id);
           noteUse(gk, r);
           deductRecipe(r, groupServings(group), pos);
           totalScore += chosenScore;

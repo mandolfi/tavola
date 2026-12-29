@@ -31,6 +31,7 @@ export default function CloseWeek({ locale, state, close, update, onClose }: {
   const [left, setLeft] = useState<Record<string, boolean>>({});
   const [bought, setBought] = useState<Record<string, number>>({});
   const [now, setNow] = useState<Record<string, number>>({});
+  const [votes, setVotes] = useState<Record<string, 1 | -1>>({});
 
   const estimate = (s: HouseholdState) => {
     let out = s;
@@ -59,7 +60,7 @@ export default function CloseWeek({ locale, state, close, update, onClose }: {
       for (const [key, qty] of Object.entries(now)) {
         out = { ...out, inventory: setStock(out.inventory, key, qty, lines.get(key)) };
       }
-      out = { ...out, lastStock: stockLines(out.inventory) };
+      out = { ...out, lastStock: stockLines(out.inventory), settings: { ...out.settings, ratings: { ...out.settings.ratings, ...votes } } };
       return close ? closeWeek(out) : out;
     });
     onClose();
@@ -88,6 +89,20 @@ export default function CloseWeek({ locale, state, close, update, onClose }: {
                         <strong>{t(locale, `day.${s.day}` as DictKey)} · {t(locale, `meal.${s.meal}` as DictKey)}</strong> {dishes}
                       </span>
                     </label>
+                    {!fixed && !skipped[key] && [...new Set(slotVariants(s, persons).filter((v) => !v.leftover).map((v) => v.recipeId))].map((id) => {
+                      const vote = votes[id] ?? state.settings.ratings?.[id];
+                      const dish = recipeById(id)?.names[locale] ?? "";
+                      return (
+                        <span key={id} className="ml-9 flex items-center gap-1 pb-1">
+                          {([1, -1] as const).map((v) => (
+                            <button key={v} type="button" aria-pressed={vote === v} className={`chip min-h-11 ${vote === v ? "chip-on" : ""}`}
+                              aria-label={`${t(locale, v === 1 ? "card.liked" : "card.disliked")}: ${dish}`}
+                              onClick={() => setVotes({ ...votes, [id]: v })}>{v === 1 ? "👍" : "👎"}</button>
+                          ))}
+                          <span className="text-xs text-ink/55">{dish}</span>
+                        </span>
+                      );
+                    })}
                   </li>
                 );
               })}
