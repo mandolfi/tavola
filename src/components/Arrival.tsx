@@ -1,5 +1,5 @@
 "use client";
-// "Did the order arrive?" — the only moment online shopping enters the pantry.
+// The pending order; confirming it is the only moment online shopping enters the pantry.
 import { useState } from "react";
 import type { Locale, PlanSlot } from "@/lib/core";
 import { t } from "@/lib/i18n";
@@ -36,7 +36,9 @@ export default function Arrival({ locale, state, slots, update }: {
         <button className="btn-primary" onClick={() => confirm(false)}>{t(locale, "today.arrived")}</button>
         <button className="btn-ghost" onClick={() => confirm(true)}>{t(locale, "today.notOrdered")}</button>
       </div>
-      <ul className="mt-3 divide-y divide-sand/70">
+      <details className="mt-3">
+      <summary className="min-h-11 cursor-pointer py-2 font-semibold text-deepgreen">{t(locale, "today.missing", { n: rows.length })}</summary>
+      <ul className="divide-y divide-sand/70">
         {rows.map((r) => (
           <li key={r.key}>
             <label className="flex min-h-12 items-center gap-3">
@@ -48,6 +50,7 @@ export default function Arrival({ locale, state, slots, update }: {
           </li>
         ))}
       </ul>
+      </details>
     </div>
   );
 }

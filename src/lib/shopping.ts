@@ -42,7 +42,9 @@ export function shopRows(state: HouseholdState, slots: PlanSlot[], today = new D
     const useHome = !state.noHome[item.key];
     const stock = item.fromHome;
     const fromHome = useHome ? stock : 0;
-    const toBuy = item.textual ? 1 : Math.max(0, Math.round(((item.needed ?? 0) - fromHome) * 10) / 10);
+    const short = (item.needed ?? 0) - fromHome;
+    // a crumb short (0.3 g) is nothing to buy
+    const toBuy = item.textual ? 1 : short < (item.unit === "pc" ? 0.05 : 1) ? 0 : Math.round(short * 10) / 10;
     const packSize = item.packSize ?? 1;
     return {
       key: item.key, ingredientId: item.ingredientId, label: item.label,
@@ -87,4 +89,14 @@ export function boughtQty(row: ShopRow): number {
 /** Ingredients each recipe is made without this week. */
 export function skippedIngredients(state: HouseholdState): Set<string> {
   return new Set(Object.entries(state.shopChoice).filter(([, c]) => c === "skip").map(([k]) => k));
+}
+
+/** The four columns of the list: needed, taken from home, ordered online, still to buy. */
+export function rowColumns(row: ShopRow) {
+  const status = rowStatus(row);
+  const online = status === "picnic" || status === "knuspr" ? boughtQty(row) : 0;
+  // once delivered, what was ordered is in the pantry too: do not count it twice
+  const home = row.purchase?.stocked ? Math.min(row.fromHome, Math.max(0, (row.needed ?? 0) - online)) : row.fromHome;
+  const buy = status === "bought" ? boughtQty(row) : online || status === "skip" ? 0 : row.toBuy;
+  return { needed: row.needed ?? 0, home, online, buy };
 }

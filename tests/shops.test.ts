@@ -39,6 +39,7 @@ describe("bestOption", () => {
     expect(pick("BIO Griechischer Joghurt Vanille", "Griechischer Joghurt")).toBeNull();
     expect(pick("iglo Veggie Love Kürbis Quinoa", "Quinoa")).toBeNull();
     expect(pick("Alnavit BIO Chia-Quinoa Brötchen", "Quinoa")).toBeNull();
+    expect(pick("Tortellini Ricotta Spinat", "Ricotta")).toBeNull();
     expect(pick("Weizenbrötchen 4 Stück", "Brötchen")).not.toBeNull();
   });
   it("never orders soap for an avocado", () => {

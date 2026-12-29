@@ -3,7 +3,7 @@ import { countedStock, estimateExpiry, isRough, shelfDays } from "../src/lib/she
 import { confirmArrival, orderedKeys, placeOrder } from "../src/lib/order";
 import { todayStep } from "../src/lib/today";
 import { consume } from "../src/lib/pantry";
-import { shopRows } from "../src/lib/shopping";
+import { rowColumns, shopRows } from "../src/lib/shopping";
 import { demoState } from "../src/lib/state";
 import { closeWeek, planNextWeek } from "../src/lib/weeks";
 import { addEater, generatePlan, slotVariants, type InventoryItem } from "../src/lib/core";
@@ -59,6 +59,18 @@ describe("moving someone to another dish", () => {
     const after = slotVariants(addEater(slots, base.persons, slot.day, slot.meal, second.personIds, id)
       .find((s) => s.day === slot.day && s.meal === slot.meal)!, base.persons);
     expect(after.filter((v) => v.personIds.includes(id)).map((v) => v.recipeId)).toEqual([second.recipeId]);
+  });
+});
+
+describe("the four columns", () => {
+  const base = { ...planNextWeek(demoState()), accepted: true };
+  it("adds up before ordering and after ordering", () => {
+    const row = shopRows(base, base.nextSlots).find((r) => r.toBuy > 0 && r.ingredientId)!;
+    const before = rowColumns(row);
+    expect(before.online).toBe(0);
+    expect(before.buy).toBe(row.toBuy);
+    const after = rowColumns({ ...row, purchase: { status: "picnic", updatedAt: new Date().toISOString(), picnic: { shop: "picnic", productId: "s1", productName: "x", packs: 1, priceCents: 1, covered: 500 } } });
+    expect([after.online, after.buy]).toEqual([500, 0]);
   });
 });
 

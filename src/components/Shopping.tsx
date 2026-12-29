@@ -5,7 +5,7 @@ import { recipeById, stapleNeeds, type InventoryItem, type Locale, type PlanSlot
 import { t, type DictKey } from "@/lib/i18n";
 import { DEPARTMENTS } from "@/lib/grocery";
 import { placeOrder, type Shop } from "@/lib/order";
-import { isChecked, isSupermarketRow, rowStatus, shopRows, type ShopRow } from "@/lib/shopping";
+import { isChecked, isSupermarketRow, rowColumns, rowStatus, shopRows, type ShopRow } from "@/lib/shopping";
 import { eur, fmtQty, uid } from "@/lib/format";
 import { ingredientById } from "@/lib/recipes";
 import type { HouseholdState } from "@/lib/state";
@@ -15,6 +15,7 @@ import Arrival from "./Arrival";
 import { rowName } from "./rowName";
 
 const NAME: Record<Shop, string> = { picnic: "Picnic", knuspr: "Knuspr" };
+const COLS = "grid grid-cols-[1.5rem_minmax(0,1fr)_repeat(4,3.25rem)] items-center gap-x-1.5 sm:grid-cols-[1.75rem_minmax(0,1fr)_repeat(4,6rem)] sm:gap-x-3";
 // search results survive switching tabs
 const cache: Partial<Record<Shop, Found>> = {};
 const keep = (shop: Shop, found: Found) => { cache[shop] = found; };
@@ -35,7 +36,7 @@ export default function Shopping({ locale, state, slots, stock, update, connecte
   const [message, setMessage] = useState("");
   const [compared, setCompared] = useState("");
   const [links, setLinks] = useState<{ name: string; url: string; packs: number }[]>([]);
-  const [all, setAll] = useState(false);
+  const [all, setAll] = useState(true);
   const [openRow, setOpenRow] = useState<string | null>(null);
   const [customName, setCustomName] = useState("");
   const [copied, setCopied] = useState(false);
@@ -140,9 +141,11 @@ export default function Shopping({ locale, state, slots, stock, update, connecte
 
   return (
     <section className="mt-3">
-      {state.order ? <Arrival locale={locale} state={state} slots={slots} update={update} /> : (
+      {state.order && <Arrival locale={locale} state={state} slots={slots} update={update} />}
+      {(!state.order || toOrder.length > 0) && (
         <div className="card p-5">
           <h2 className="font-display text-xl text-deepgreen">{t(locale, "order.title")}</h2>
+          <p className="mt-1 text-sm text-ink/70">{t(locale, "order.sure")}</p>
           <button className="btn-primary mt-3" disabled={busy || !toOrder.length} onClick={run}>
             {busy ? t(locale, "order.running") : t(locale, "order.run", { shop: NAME[shop] })}
           </button>
@@ -150,21 +153,28 @@ export default function Shopping({ locale, state, slots, stock, update, connecte
       )}
       {message && <p role="status" className="mt-3 rounded-2xl bg-parchment p-3 text-sm font-semibold text-deepgreen">{message}</p>}
       {links.length > 0 && (
-        <ul className="card mt-3 p-4">
+        <details className="card mt-3 p-4">
+          <summary className="min-h-11 cursor-pointer py-2 font-semibold text-deepgreen">Knuspr · {links.length}</summary>
+        <ul>
           {links.map((l) => (
             <li key={l.url}><a className="block min-h-11 py-2 font-semibold text-deepgreen underline" href={l.url} target="_blank" rel="noreferrer">{l.packs} × {l.name}</a></li>
           ))}
         </ul>
+        </details>
       )}
 
       <div className="card mt-3 p-4">
         <div className="flex flex-wrap items-center gap-2">
           <h2 className="mr-auto font-display text-xl text-deepgreen">{t(locale, "order.rest", { n: inList })}</h2>
-          {([false, true] as const).map((v) => (
+          {([true, false] as const).map((v) => (
             <button key={String(v)} aria-pressed={all === v} className={`chip min-h-11 ${all === v ? "chip-on" : ""}`} onClick={() => setAll(v)}>
               {t(locale, v ? "filter.all" : "filter.super")}
             </button>
           ))}
+        </div>
+        <div className={`${COLS} mt-3 border-b border-sand pb-1 text-[10px] font-bold uppercase leading-tight text-ink/55 sm:text-xs`}>
+          <span /><span />
+          {(["col.need", "col.home", "col.online", "col.buy"] as const).map((k) => <span key={k} className="text-right">{t(locale, k)}</span>)}
         </div>
         {DEPARTMENTS.map((d) => {
           const items = visible.filter((r) => r.department === d.id);
@@ -178,22 +188,34 @@ export default function Shopping({ locale, state, slots, stock, update, connecte
                   const checked = isChecked(status);
                   const arriving = (status === "picnic" || status === "knuspr") && !row.purchase?.stocked;
                   const candidates = found[row.key] ?? [];
+                  const columns = rowColumns(row);
+                  const amount = (v: number) => (!row.unit ? (v ? "✓" : "–") : v > 0 ? qty(row, v) : "–");
+                  const searched = found[row.key];
                   return (
                     <li key={row.key} data-testid={`row-${row.key}`}>
-                      <div className="flex min-h-[52px] items-center gap-3">
-                        <input type="checkbox" className="h-7 w-7 shrink-0 accent-[#C0562F]" aria-label={rowName(locale, row)}
+                      <div className={`${COLS} min-h-[52px]`}>
+                        <input type="checkbox" className="h-6 w-6 accent-[#C0562F]" aria-label={rowName(locale, row)}
                           checked={checked} disabled={checked && status !== "bought"}
                           onChange={(e) => setBought(row, e.target.checked)} />
-                        <button type="button" className={`flex-1 py-2 text-left ${checked ? "opacity-55" : ""}`}
+                        <button type="button" className={`min-w-0 py-2 text-left ${checked ? "opacity-55" : ""}`}
                           aria-expanded={openRow === row.key} onClick={() => setOpenRow(openRow === row.key ? null : row.key)}>
-                          <span className={`font-semibold ${status === "bought" ? "line-through" : ""}`}>{rowName(locale, row)}</span>
-                          {row.unit && <span className="ml-2 text-sm">{qty(row, row.toBuy > 0 ? row.toBuy : row.needed ?? 0)}</span>}
-                          {status !== "toBuy" && status !== "toOrder" && (
+                          <span className={`break-words text-sm font-semibold sm:text-base ${status === "bought" ? "line-through" : ""}`}>{rowName(locale, row)}</span>
+                          {(status === "skip" || arriving) && (
                             <span className="block text-xs text-ink/60">
-                              {arriving ? t(locale, "status.arriving", { shop: NAME[status as Shop] }) : t(locale, `status.${status}` as DictKey)}
+                              {arriving ? t(locale, "status.arriving", { shop: NAME[status as Shop] }) : t(locale, "status.skip")}
+                            </span>
+                          )}
+                          {!row.purchase && row.toBuy > 0 && searched && (
+                            <span className="block text-xs font-bold text-terracotta">
+                              {t(locale, searched.length ? "row.choose" : "row.notFound")}
                             </span>
                           )}
                         </button>
+                        {[columns.needed, columns.home, columns.online, columns.buy].map((v, i) => (
+                          <span key={i} data-col={i} className={`text-right text-xs tabular-nums sm:text-sm ${i === 3 && v > 0 ? "font-bold text-deepgreen" : "text-ink/70"}`}>
+                            {amount(v)}
+                          </span>
+                        ))}
                       </div>
                       {openRow === row.key && (
                         <div className="mb-2 ml-10 space-y-2 rounded-2xl bg-parchment/70 p-3">
