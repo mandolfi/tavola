@@ -17,10 +17,10 @@ import {
 import { ingredientById, type Recipe } from "@/lib/recipes";
 import { demoState, emptyState, normalizeState, type HouseholdState } from "@/lib/state";
 import {
-  CATALOG, CATALOG_CATEGORIES, catalogById,
+  CATALOG, CATALOG_CATEGORIES, EXPIRY_BUCKETS, bucketForDate, catalogById,
   catalogInCategory, expiryDateFor, frequentEntries, iconFor, searchCatalog,
   subgroupsInCategory,
-  type CatalogCategory, type CatalogEntry,
+  type CatalogCategory, type CatalogEntry, type ExpiryBucket,
 } from "@/lib/catalog";
 import { t, type DictKey } from "@/lib/i18n";
 import { authClient } from "@/lib/auth/client";
@@ -895,6 +895,8 @@ function HomeTab({ locale, state, update }: {
   const [qty, setQty] = useState(1);
   const [unitChoice, setUnitChoice] = useState<"base" | "big" | "pack">("base");
   const [location, setLocation] = useState<InventoryItem["location"]>("fridge");
+  // null until the user picks: the guess from the product and the shelf applies
+  const [bucket, setBucket] = useState<ExpiryChoice | null>(null);
   const [addedId, setAddedId] = useState<string | null>(null);
   const [editId, setEditId] = useState<string | null>(null);
   const [flashId, setFlashId] = useState<string | null>(null);
@@ -927,11 +929,11 @@ function HomeTab({ locale, state, update }: {
   const pick = (e: CatalogEntry) => {
     setEntry(e); setCustomName(null);
     setQty(e.defaultQty); setUnitChoice("base"); setLocation(e.location);
-    setAddedId(null);
+    setAddedId(null); setBucket(null);
   };
   const pickCustom = (name: string) => {
     setEntry(null); setCustomName(name);
-    setQty(1); setUnitChoice("pack"); setLocation("pantry");
+    setQty(1); setUnitChoice("pack"); setLocation("pantry"); setBucket(null);
   };
 
   const unitLabel = (e: CatalogEntry | null) =>
@@ -949,7 +951,7 @@ function HomeTab({ locale, state, update }: {
       unit: unitChoice === "pack" ? "pack" : baseUnit,
       packSize: unitChoice === "pack" ? (entry?.packSize ?? 1) : undefined,
       location,
-      ...estimateExpiry(entry?.id ?? "", location),
+      ...(bucket ? expiryFor(bucket) : estimateExpiry(entry?.id ?? "", location)),
     };
     if (unitChoice === "big") item.qty = qty * 1000;
     update((s) => ({ ...s, inventory: [...s.inventory, item] }));
@@ -1077,6 +1079,8 @@ function HomeTab({ locale, state, update }: {
               <span className="text-sm text-ink/55">{qty} {unitLabel(entry)}</span>
             </div>
 
+            <ExpiryChips locale={locale} onChange={setBucket}
+              value={bucket ?? estimateExpiry(entry?.id ?? "", location).expiryBucket} />
 
             <div className="mt-4 flex flex-wrap items-center gap-2">
               <span className="text-sm font-semibold">{t(locale, "home.where")}:</span>
@@ -1142,6 +1146,9 @@ function HomeTab({ locale, state, update }: {
                           {t(locale, `home.tag.${inventoryTag(item)}` as DictKey)}
                         </span>
                       )}
+                      <span className="block text-xs text-ink/55">
+                        {t(locale, `home.exp.${item.expiryBucket ?? bucketForDate(item.expiresOn)}` as DictKey)} · {item.expiresOn}
+                      </span>
                     </button>
                     <button className="chip min-h-11 !px-3.5" aria-label={`${t(locale, "home.edit")} ${itemName(locale, item)}`}
                       onClick={() => setEditId(item.id)}>
@@ -1168,6 +1175,39 @@ function HomeTab({ locale, state, update }: {
   );
 }
 
+/** "Use it now", or one of the rough expiry ranges: nobody types a date. */
+type ExpiryChoice = ExpiryBucket | "now";
+const expiryFor = (choice: ExpiryChoice) => {
+  if (choice !== "now") return { expiresOn: expiryDateFor(choice), expiryBucket: choice };
+  const d = new Date();
+  d.setDate(d.getDate() + 1);
+  return { expiresOn: d.toISOString().slice(0, 10), expiryBucket: "thisWeek" as const };
+};
+
+function ExpiryChips({ locale, value, onChange }: {
+  locale: Locale; value: ExpiryChoice; onChange: (b: ExpiryChoice) => void;
+}) {
+  return (
+    <div className="mt-4">
+      <span className="text-sm font-semibold">{t(locale, "home.whenExpires")}</span>
+      <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-4" role="group" aria-label={t(locale, "home.whenExpires")}>
+        <button type="button" aria-pressed={value === "now"}
+          className={`chip col-span-2 min-h-11 justify-center !px-2 !py-2 text-center !text-[13px] font-bold leading-tight sm:col-span-4 ${value === "now" ? "chip-on" : ""}`}
+          onClick={() => onChange("now")}>
+          {t(locale, "home.useNow")}
+        </button>
+        {EXPIRY_BUCKETS.map((b) => (
+          <button key={b.id} type="button" aria-pressed={value === b.id}
+            className={`chip min-h-11 justify-center !px-2 !py-2 text-center !text-[13px] leading-tight ${value === b.id ? "chip-on" : ""}`}
+            onClick={() => onChange(b.id)}>
+            {t(locale, `home.exp.${b.id}` as DictKey)}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 /** CR9: mini popup (bottom sheet) to edit one at-home item in place —
  *  quantity stepper, unit/packs, simplified expiry, location, plus
  *  "Save & next" to walk through the whole list without reopening. */
@@ -1187,7 +1227,9 @@ function InventoryEditSheet({ locale, item, progress, hasNext, onCancel, onSave 
   const [unitChoice, setUnitChoice] = useState(initialChoice);
   const [qty, setQty] = useState(initialChoice === "big" ? item.qty / 1000 : item.qty);
   const [location, setLocation] = useState(item.location);
-  const [soon, setSoon] = useState(false);
+  const initialBucket: ExpiryChoice = inventoryTag(item) === "useSoon" ? "now"
+    : item.expiryBucket ?? bucketForDate(item.expiresOn);
+  const [bucket, setBucket] = useState<ExpiryChoice>(initialBucket);
   const [low, setLow] = useState(Boolean(item.low));
   const [confirmRemove, setConfirmRemove] = useState(false);
 
@@ -1212,7 +1254,8 @@ function InventoryEditSheet({ locale, item, progress, hasNext, onCancel, onSave 
     packSize: unitChoice === "pack" ? packSize : undefined,
     location,
     low,
-    ...(soon ? { expiresOn: expiryDateFor("thisWeek"), expiryBucket: "thisWeek" as const } : {}),
+    // the exact date stays unless the choice changes, so two lots stay apart
+    ...(bucket === initialBucket ? {} : expiryFor(bucket)),
   });
 
   return (
@@ -1253,17 +1296,15 @@ function InventoryEditSheet({ locale, item, progress, hasNext, onCancel, onSave 
         </div>
         {qty === 0 && <p className="mt-2 text-sm font-semibold text-clay">{t(locale, "home.zeroHint")}</p>}
 
-        {isRough(item) ? (
+        {isRough(item) && (
           <div className="mt-4 flex gap-2">
             {([false, true] as const).map((v) => (
               <button key={String(v)} type="button" aria-pressed={low === v} className={`chip min-h-11 !px-3.5 ${low === v ? "chip-on" : ""}`}
                 onClick={() => setLow(v)}>{t(locale, v ? "home.low" : "home.have")}</button>
             ))}
           </div>
-        ) : (
-          <button type="button" aria-pressed={soon} className={`chip mt-4 min-h-11 !px-3.5 ${soon ? "chip-on" : ""}`}
-            onClick={() => setSoon(!soon)}>{t(locale, "home.useNow")}</button>
         )}
+        <ExpiryChips locale={locale} value={bucket} onChange={setBucket} />
 
         <div className="mt-4 flex flex-wrap items-center gap-2">
           <span className="text-sm font-semibold">{t(locale, "home.where")}:</span>
