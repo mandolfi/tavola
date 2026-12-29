@@ -56,7 +56,7 @@ const OTHER_PRODUCT = ["saft", "drink", "limonade", "wasser", "öl", "olivenöl"
   "aufstrich", "bonbon", "balls", "bites", "salami", "knödel", "shot", "kandiert", "gemahlen",
   "gerebelt", "flocken", "gepufft", "trocken", "kichererbsen", "bowl", "knochen", "shampoo", "duft", "nektar", "sirup", "suppe", "brei", "kekse",
   "seife", "duschgel", "dusche", "creme", "lotion", "maske", "balsam", "spülung", "deo", "kerze", "samen",
-  "ostmann", "vanille", "erdbeer", "veggie"];
+  "ostmann", "vanille", "erdbeer", "veggie", "brötchen", "brot", "riegel"];
 // hyphenated words stay together: "Spinat-Parmesan-Knödel" is a dumpling
 const words = (s: string) => s.toLowerCase().split(/[^a-zäöüß-]+/).filter(Boolean);
 const stem = (w: string) => (w.length > 4 ? w.replace(/(en|n|e|s)$/, "") : w);

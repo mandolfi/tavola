@@ -38,6 +38,8 @@ describe("bestOption", () => {
     expect(pick("Ostmann Let's Do Avocado", "Avocado")).toBeNull();
     expect(pick("BIO Griechischer Joghurt Vanille", "Griechischer Joghurt")).toBeNull();
     expect(pick("iglo Veggie Love Kürbis Quinoa", "Quinoa")).toBeNull();
+    expect(pick("Alnavit BIO Chia-Quinoa Brötchen", "Quinoa")).toBeNull();
+    expect(pick("Weizenbrötchen 4 Stück", "Brötchen")).not.toBeNull();
   });
   it("never orders soap for an avocado", () => {
     expect(bestOption([cand("CD milde Seife Avocado", "125 g", 79)], { toBuy: 2, unit: "pc", packs: 2, key: "avocado" }, "Avocado")).toBeNull();
