@@ -150,3 +150,19 @@ alter table household_state enable row level security;
 alter table picnic_connections enable row level security;
 
 revoke all on all tables in schema public from public;
+
+-- AI settings and spending (also created by the app on first use, see src/lib/ai-store.ts)
+create table if not exists ai_settings (
+  household_id uuid primary key references households(id) on delete cascade,
+  mode text not null default 'included', model text, limit_usd numeric,
+  encrypted_key text, key_last4 text, token_hash text unique,
+  updated_at timestamptz not null default now()
+);
+create table if not exists ai_runs (
+  id bigserial primary key,
+  household_id uuid not null references households(id) on delete cascade,
+  at timestamptz not null default now(), mode text not null, model text not null,
+  input_tokens int not null, output_tokens int not null, usd numeric not null
+);
+alter table ai_settings enable row level security;
+alter table ai_runs enable row level security;

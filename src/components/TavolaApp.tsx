@@ -18,7 +18,7 @@ import { ingredientById, type Recipe } from "@/lib/recipes";
 import { demoState, emptyState, normalizeState, type HouseholdState } from "@/lib/state";
 import {
   CATALOG, CATALOG_CATEGORIES, EXPIRY_BUCKETS, bucketForDate, catalogById,
-  catalogInCategory, expiryDateFor, frequentEntries, iconFor, searchCatalog,
+  catalogInCategory, frequentEntries, iconFor, searchCatalog,
   subgroupsInCategory,
   type CatalogCategory, type CatalogEntry, type ExpiryBucket,
 } from "@/lib/catalog";
@@ -42,6 +42,9 @@ import KnusprConnect, { useKnusprStatus } from "./KnusprConnect";
 import { fmtQty, uid } from "@/lib/format";
 import { mealKey } from "@/lib/pantry";
 import { estimateExpiry, isRough } from "@/lib/shelf";
+import { expiryFor, type ExpiryChoice } from "@/lib/photo-inventory";
+import AiSettings from "./AiSettings";
+import PhotoInventory from "./PhotoInventory";
 import {
   mergeWeek, planNextWeek, projectedInventory, weekPersons, weekView as viewWeek, type WeekId, type WeekView,
 } from "@/lib/weeks";
@@ -164,6 +167,22 @@ export default function TavolaApp({ locale, authConfigured }: { locale: Locale; 
     return () => { cancelled = true; };
   }, [authConfigured]);
 
+  // the family's Claude can write the at-home list while the app is open
+  const adoptInventory = useCallback((data: { inventory?: InventoryItem[]; inventoryStamp?: number }) => {
+    setState((prev) => (prev && Array.isArray(data?.inventory) && (data.inventoryStamp ?? 0) > (prev.inventoryStamp ?? 0)
+      ? { ...prev, inventory: data.inventory, inventoryStamp: data.inventoryStamp } : prev));
+  }, []);
+  useEffect(() => {
+    if (!authConfigured) return;
+    const refresh = () => {
+      if (document.visibilityState !== "visible") return;
+      fetch("/api/state").then((r) => r.json()).then((d) => { if (d.state) adoptInventory(d.state); }).catch(() => {});
+    };
+    document.addEventListener("visibilitychange", refresh);
+    window.addEventListener("focus", refresh);
+    return () => { document.removeEventListener("visibilitychange", refresh); window.removeEventListener("focus", refresh); };
+  }, [authConfigured, adoptInventory]);
+
   const update = useCallback((fn: (s: HouseholdState) => HouseholdState) => {
     setState((prev) => {
       if (!prev) return prev;
@@ -172,12 +191,13 @@ export default function TavolaApp({ locale, authConfigured }: { locale: Locale; 
       if (authConfigured) {
         if (syncTimer.current) clearTimeout(syncTimer.current);
         syncTimer.current = setTimeout(() => {
-          fetch("/api/state", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(next) }).catch(() => {});
+          fetch("/api/state", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(next) })
+            .then((r) => r.json()).then(adoptInventory).catch(() => {});
         }, 600);
       }
       return next;
     });
-  }, [authConfigured]);
+  }, [authConfigured, adoptInventory]);
 
   // The planner is slow: run it only on the tabs that show the plan, so that
   // editing who eats at home stays instant.
@@ -494,7 +514,7 @@ export default function TavolaApp({ locale, authConfigured }: { locale: Locale; 
       {tab === "home" && (
         <>
           <button className="btn-ghost mt-4" onClick={() => setChecking("pantry")}>{t(locale, "pantry.check")}</button>
-          <HomeTab locale={locale} state={state} update={update} />
+          <HomeTab locale={locale} state={state} update={update} onSettings={() => { setSection("account"); setTab("settings"); }} />
         </>
       )}
       {tab === "settings" && section === "family" && <FamilyTab locale={locale} state={state} update={update} />}
@@ -883,8 +903,9 @@ function FixedMealsEditor({ locale, state, update, onChange }: {
   );
 }
 
-function HomeTab({ locale, state, update }: {
+function HomeTab({ locale, state, update, onSettings }: {
   locale: Locale; state: HouseholdState; update: (fn: (s: HouseholdState) => HouseholdState) => void;
+  onSettings: () => void;
 }) {
   const [category, setCategory] = useState<CatalogCategory | null>(null);
   const [subgroup, setSubgroup] = useState<string | null>(null);
@@ -970,6 +991,7 @@ function HomeTab({ locale, state, update }: {
 
   return (
     <section className="mt-5">
+      <PhotoInventory locale={locale} state={state} update={update} onSettings={onSettings} />
       <div className="card p-5">
         <h1 className="font-display text-2xl text-deepgreen">{t(locale, "home.title")}</h1>
         <p className="text-ink/70">{t(locale, "home.pickCategory")}</p>
@@ -1176,14 +1198,6 @@ function HomeTab({ locale, state, update }: {
 }
 
 /** "Use it now", or one of the rough expiry ranges: nobody types a date. */
-type ExpiryChoice = ExpiryBucket | "now";
-const expiryFor = (choice: ExpiryChoice) => {
-  if (choice !== "now") return { expiresOn: expiryDateFor(choice), expiryBucket: choice };
-  const d = new Date();
-  d.setDate(d.getDate() + 1);
-  return { expiresOn: d.toISOString().slice(0, 10), expiryBucket: "thisWeek" as const };
-};
-
 function ExpiryChips({ locale, value, onChange }: {
   locale: Locale; value: ExpiryChoice; onChange: (b: ExpiryChoice) => void;
 }) {
@@ -1812,6 +1826,7 @@ function AccountTab({ locale, state, update, authConfigured, onSignOut }: {
       </div>
       <PicnicConnect locale={locale} />
       <KnusprConnect locale={locale} />
+      <AiSettings locale={locale} />
       <div className="mt-8 flex flex-col gap-3">
         <button className="btn-ghost" onClick={() => {
           const blob = new Blob([JSON.stringify(state, null, 2)], { type: "application/json" });

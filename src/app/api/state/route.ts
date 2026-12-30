@@ -51,11 +51,22 @@ export async function PUT(request: Request) {
       on conflict do nothing`;
     row = { ...created[0], role: "owner", state: null };
   }
-  await sql`
+  // a list written from outside since this tab loaded is newer than the tab's own
+  const stamp = Number(state.inventoryStamp) || 0;
+  const [saved] = await sql`
     insert into household_state (household_id, state, updated_by, updated_at)
     values (${row.id}, ${JSON.stringify(state)}::jsonb, ${user.id}, now())
-    on conflict (household_id)
-    do update set state = excluded.state, updated_by = excluded.updated_by, updated_at = now()`;
+    on conflict (household_id) do update set
+      state = case
+        when coalesce((household_state.state->>'inventoryStamp')::bigint, 0) > ${stamp}::bigint
+        then excluded.state || jsonb_build_object(
+          'inventory', household_state.state->'inventory',
+          'inventoryStamp', household_state.state->'inventoryStamp')
+        else excluded.state end,
+      updated_by = excluded.updated_by, updated_at = now()
+    returning state->'inventory' as inventory, (state->>'inventoryStamp')::bigint as stamp`;
+  const newer = Number(saved.stamp ?? 0) > stamp
+    ? { inventory: saved.inventory, inventoryStamp: Number(saved.stamp) } : {};
   await sql`update households set name = ${state.householdName || row.name} where id = ${row.id}`;
-  return NextResponse.json({ ok: true, role: row.role });
+  return NextResponse.json({ ok: true, role: row.role, ...newer });
 }

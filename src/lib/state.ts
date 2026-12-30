@@ -11,6 +11,8 @@ export interface HouseholdState {
   role: "owner" | "member";
   persons: Person[];
   inventory: InventoryItem[];
+  /** moves when the list is written from outside the app (the family's own Claude) */
+  inventoryStamp?: number;
   settings: PlanSettings;
   /** the week being eaten */
   slots: PlanSlot[];
